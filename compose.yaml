@@ -1,0 +1,27 @@
+name: agent-notify
+
+services:
+  agent-notify:
+    build:
+      context: .
+      args:
+        VERSION: ${VERSION:-dev}
+    image: agent-notify:local
+    container_name: agent-notify
+    env_file: .env
+    ports:
+      # Publicado en la red del lab. firewalld NO filtra puertos publicados por
+      # Docker: la protección es el bearer token y que el router no reenvíe 8787.
+      - "0.0.0.0:${NOTIFY_PORT:-8787}:${NOTIFY_PORT:-8787}"
+    volumes:
+      - data:/data
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  data:

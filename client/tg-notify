@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# tg-notify — cliente de agent-notify. Nunca falla ruidosamente: si el servicio
+# no responde, registra en ~/.local/state/agent-notify/failed.log y sale con 0.
+#
+#   tg-notify [-s success|error|info|waiting] [-t title] [-p project] [-T topic] [-a agent] [-q] "mensaje"
+#   echo "mensaje" | tg-notify -s success
+set -uo pipefail
+
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/agent-notify/env"
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/agent-notify"
+FAILED_LOG="$STATE_DIR/failed.log"
+
+# El entorno tiene prioridad sobre el archivo de config.
+_env_url="${NOTIFY_URL:-}"; _env_tok="${NOTIFY_API_TOKEN:-}"
+# shellcheck disable=SC1090
+[[ -r "$CONF" ]] && source "$CONF"
+NOTIFY_URL="${_env_url:-${NOTIFY_URL:-http://localhost:8787}}"
+NOTIFY_API_TOKEN="${_env_tok:-${NOTIFY_API_TOKEN:-}}"
+
+status="info" title="" project="" topic="" agent="${NOTIFY_AGENT:-}" silent=false
+
+fail() {
+  mkdir -p "$STATE_DIR" 2>/dev/null
+  printf '%s\t%s\t%s\t%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$status" "${message:0:200}" >>"$FAILED_LOG" 2>/dev/null
+  exit 0
+}
+
+usage() { sed -n '5,6p' "$0" | sed 's/^# \{0,3\}//'; exit 0; }
+
+while getopts ":s:t:p:T:a:qh" opt; do
+  case $opt in
+    s) status=$OPTARG ;; t) title=$OPTARG ;; p) project=$OPTARG ;;
+    T) topic=$OPTARG ;;  a) agent=$OPTARG ;; q) silent=true ;; h) usage ;;
+    *) ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+if [[ $# -gt 0 ]]; then message="$*"
+elif [[ ! -t 0 ]]; then message="$(cat)"
+else message=""; fi
+
+[[ -z "${message//[[:space:]]/}" ]] && { message=""; fail "mensaje vacío"; }
+command -v jq >/dev/null 2>&1 || fail "jq no está instalado"
+command -v curl >/dev/null 2>&1 || fail "curl no está instalado"
+[[ -z "$NOTIFY_API_TOKEN" ]] && fail "falta NOTIFY_API_TOKEN (en el entorno o en $CONF)"
+
+if [[ -z "$project" ]]; then
+  top=$(git rev-parse --show-toplevel 2>/dev/null) && project=$(basename "$top") || project=$(basename "$PWD")
+fi
+host=$(hostname -s 2>/dev/null || hostname)
+
+body=$(jq -n --arg message "$message" --arg title "$title" --arg status "$status" \
+  --arg agent "$agent" --arg project "$project" --arg host "$host" --arg topic "$topic" \
+  --argjson silent "$silent" \
+  '{message:$message, status:$status, project:$project, host:$host, silent:$silent}
+   + (if $title != "" then {title:$title} else {} end)
+   + (if $agent != "" then {agent:$agent} else {} end)
+   + (if $topic != "" then {topic:$topic} else {} end)') || fail "jq no pudo construir el JSON"
+
+# El token va por stdin (-H @-) para que no aparezca en `ps`.
+code=$(printf 'Authorization: Bearer %s\n' "$NOTIFY_API_TOKEN" |
+  curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+    -H @- -H 'Content-Type: application/json' \
+    --data-binary "$body" "${NOTIFY_URL%/}/notify" 2>/dev/null) || fail "servicio no responde en $NOTIFY_URL"
+[[ "$code" == "200" ]] || fail "HTTP $code"
+exit 0
