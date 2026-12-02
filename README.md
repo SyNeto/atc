@@ -2,7 +2,7 @@
 
 Servicio HTTP en Go que corre en Docker en el box del lab (`bazzite`, Bazzite-dx). Los agentes (Claude Code, opencode, Kiro) lo usan para avisar por Telegram al grupo **SyNeto Lab** (bot `@syneto_lab_bot`) cuando terminan una tarea, se bloquean o esperan permiso.
 
-Solo envía mensajes (outbound a `api.telegram.org`). No usa webhook ni expone nada a internet. Escucha en la red del lab, en `http://bazzite.local:8787`.
+Envía avisos y **preguntas con botones** cuyas respuestas los agentes leen y confirman (ack). Todo el tráfico es saliente hacia `api.telegram.org` (long polling, sin webhook); no expone nada a internet. Escucha en la red del lab, en `http://bazzite.local:8787`.
 
 Autor: Ernesto Jiménez Villaseñor - Innovación
 
@@ -20,10 +20,11 @@ agentes (Mac, LAN) ──HTTP+Bearer──▶ :8787 ┬─ POST /notify ─┐
 | `cmd/agent-notify` | Subcomandos `serve` (default), `whoami`, `healthcheck` y `version` |
 | `internal/config` | Lee y valida el entorno |
 | `internal/telegram` | Cliente mínimo de la Bot API: reintentos, errores tipados y **redacción del token** |
-| `internal/store` | Mapa topic → `message_thread_id` en JSON, con escritura atómica |
+| `internal/store` | SQLite (Go puro): temas, preguntas, offset de Telegram, chats y usuarios vistos. Migra el `topics.json` de la v1 |
+| `internal/ask` | Preguntas: botones, texto libre, allowlist, expiración, ack, espera y el lector de Telegram (poller) |
 | `internal/notify` | Validación, formato HTML, truncado y temas. `Service.Notify` es la única salida a Telegram y regresa el `message_id` |
-| `internal/httpapi` | `/healthz`, `/notify` y la auth Bearer, que también protege `/mcp` |
-| `internal/mcpserver` | Tool MCP `notify` con el SDK oficial `go-sdk` v1.8.0, en modo streamable HTTP stateless |
+| `internal/httpapi` | `/healthz`, `/notify`, `/questions`, `/admin/seen` y la auth Bearer, que también protege `/mcp` |
+| `internal/mcpserver` | Tools MCP `notify`, `ask`, `get_answer`, `ack_answer`, `cancel_question`, `list_unacked` (SDK oficial `go-sdk` v1.8.0, streamable HTTP stateless) |
 
 Detalles que conviene conocer:
 - **El token del bot va en la URL** (`/bot<TOKEN>/…`), y `net/http` lo incluye en sus errores. Todo error del cliente pasa por `redact`, y un test verifica que el token no se filtre.
@@ -47,12 +48,13 @@ cd ~/services/agent-notify
 cp .env.example .env && chmod 600 .env
 # edita .env: pon TELEGRAM_BOT_TOKEN y NOTIFY_API_TOKEN (openssl rand -hex 32)
 
-# 3. Obtén el chat_id: menciona a @syneto_lab_bot en el grupo y luego corre
-docker compose run --rm agent-notify whoami
-# copia el CHAT_ID que empieza con -100 a TELEGRAM_CHAT_ID en .env
-
-# 4. Levanta el servicio
+# 3. Levanta el servicio y obtén ids: corre whoami y manda /start@syneto_lab_bot en el grupo
 docker compose up -d --build
+docker compose exec agent-notify /agent-notify whoami 60
+# copia el CHAT_ID (-100…) a TELEGRAM_CHAT_ID y tu USER_ID a TELEGRAM_ALLOWED_USER_IDS en .env
+
+# 4. Reinicia con la config completa
+docker compose up -d
 docker compose logs -f
 ```
 
@@ -82,6 +84,77 @@ curl -s -H "Authorization: Bearer $NOTIFY_API_TOKEN" \
 | `silent` | bool | Envía con `disable_notification` |
 
 Errores: 400 por validación, 401 por auth, 502 si Telegram falla. El token nunca aparece en el detalle.
+
+## Preguntas: decisiones desde Telegram
+
+Los agentes pueden **preguntarte** y leer tu respuesta. La pregunta llega con botones (y, si se permite, un botón **✍️ Otra respuesta** para texto libre). Al responder, el mensaje se edita con la respuesta y quién la dio, y los botones desaparecen. Solo los ids de `TELEGRAM_ALLOWED_USER_IDS` pueden responder; a cualquier otro Telegram le muestra "No estás autorizado".
+
+```
+⏳ ¿Despliego a producción?
+claude-code · claudia-mcp · Mac
+Los tests pasaron; la migración 0042 es irreversible.
+Elige una opción · expira en 1 h
+[ Sí, despliega ] [ No ] [ Espera ]
+```
+
+### Ciclo de vida y ack
+
+```
+pending ──(clic o reply autorizado)──▶ answered ──(ack del agente)──▶ answered + acked
+   ├──(vence ttl)──▶ expired ──(ack)──▶ expired + acked
+   └──(DELETE / cancel_question)──▶ cancelled
+```
+
+Una respuesta **se sigue entregando en cada lectura hasta que el agente hace ack**. Si el agente se cae después de recibirla pero antes de actuar, al volver la encuentra con `GET /questions?unacked=1` (o la tool `list_unacked`).
+
+### Cliente `tg-ask`
+
+```bash
+ans=$(tg-ask -o "Sí" -o "No" -t "Deploy" "¿Despliego a producción?") && echo "eligió: $ans"
+tg-ask -x "¿Qué nombre le pongo al release?"      # solo texto libre
+tg-ask -o main -o develop -x --ttl 600 "¿Contra qué rama abro el PR?"
+```
+
+Imprime la opción elegida o el texto. Sale con **0** si respondiste, **2** si expiró o se canceló y **3** si el servicio no está disponible. Hace ack automático (`--no-ack` para no hacerlo; `--json` para la respuesta completa). Ctrl-C cancela la pregunta en Telegram.
+
+### API
+
+| Método | Ruta | Qué hace |
+|---|---|---|
+| `POST` | `/questions` | Crea: `{question, options[], allow_text, title, agent, project, topic, ttl_seconds, silent}` → 201 con la pregunta |
+| `GET` | `/questions/{id}?wait=N` | Estado. Si está `pending`, **espera hasta N s (máx. 50)** y regresa en cuanto respondes |
+| `POST` | `/questions/{id}/ack` | Marca la respuesta como consumida (idempotente; 400 si sigue pendiente) |
+| `DELETE` | `/questions/{id}` | Cancela una pendiente |
+| `GET` | `/questions?unacked=1&agent=…&project=…` | Resueltas sin ack |
+
+Respuesta: `{id, status, question, options, allow_text, answer:{option_index, option, text, by:{id,name}, at}, acked, expires_at, …}`.
+
+MCP: tools `ask`, `get_answer`, `ack_answer`, `cancel_question` y `list_unacked` (además de `notify`).
+
+### Cuánto le pegamos a Telegram
+
+Leer respuestas requiere consultar a Telegram (`getUpdates`). Se hace con **long polling**: cada petición queda abierta hasta `POLL_WAIT_SECONDS` (50) y Telegram contesta en cuanto llega algo. En reposo es ~1 petición cada 50 s, y la respuesta llega al instante.
+
+| Variable | Default | Efecto |
+|---|---|---|
+| `POLL_MODE` | `on-demand` | `on-demand`: **solo escucha mientras haya preguntas pendientes** (0 peticiones si no hay). `always`: siempre. `off`: nunca |
+| `POLL_WAIT_SECONDS` | `50` | Cuánto retiene Telegram cada petición (0-50). Más alto = menos peticiones |
+| `POLL_INTERVAL_SECONDS` | `0` | Pausa extra entre peticiones; reduce tráfico a cambio de latencia |
+| `QUESTION_TTL_SECONDS` | `3600` | Vigencia por defecto de una pregunta |
+
+`GET /healthz` muestra el estado del lector: modo, si está activo, cuántas peticiones lleva y el último error. Telegram guarda los updates no confirmados 24 h; el servicio confirma cada uno (offset) solo después de guardarlo en SQLite.
+
+El modo privacidad del bot puede seguir activo: los clics en botones y los replies a mensajes del bot siempre le llegan.
+
+### Obtener ids (whoami)
+
+Como el servicio es el único que lee de Telegram, `whoami` le pide que escuche unos segundos:
+
+```bash
+docker compose exec agent-notify /agent-notify whoami 60   # y manda /start@syneto_lab_bot en el grupo
+```
+
+Lista chats (para `TELEGRAM_CHAT_ID`) y usuarios con su id (para `TELEGRAM_ALLOWED_USER_IDS`).
 
 ## Cliente `tg-notify`
 
@@ -200,4 +273,5 @@ El build ejecuta `go vet` y `go test -race`. Los tests usan un mock de la Bot AP
 
 ## Fuera de alcance
 
-Interacción bidireccional: responder o aprobar desde Telegram, o usar botones inline. El diseño no la impide, porque `notify.Service.Notify` está aislado y regresa el `message_id`.
+- Bandeja de mensajes libres (que un agente lea instrucciones escritas en un tema sin una pregunta previa).
+- Aprobar permisos de Claude Code desde Telegram vía hook (se puede construir sobre `tg-ask`).

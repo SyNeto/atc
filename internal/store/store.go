@@ -1,88 +1,436 @@
-// Package store persiste el mapa topic → message_thread_id en un JSON.
+// Package store persiste el estado en SQLite (Go puro, sin cgo): temas,
+// preguntas y respuestas, el offset de getUpdates y los chats/usuarios vistos.
 package store
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"sync"
+	"strconv"
+	"time"
+
+	_ "modernc.org/sqlite"
 )
 
-type Store struct {
-	path string
-	mu   sync.Mutex
-	m    map[string]int
-}
+var ErrNotFound = errors.New("no encontrado")
 
-// Open carga el archivo si existe; si no, empieza vacío.
-func Open(path string) (*Store, error) {
-	s := &Store{path: path, m: map[string]int{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return s, nil
-	}
+type Store struct{ db *sql.DB }
+
+const schema = `
+CREATE TABLE IF NOT EXISTS topics (
+  name      TEXT PRIMARY KEY,
+  thread_id INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kv (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS questions (
+  id               TEXT PRIMARY KEY,
+  chat_id          TEXT NOT NULL,
+  thread_id        INTEGER NOT NULL DEFAULT 0,
+  message_id       INTEGER NOT NULL DEFAULT 0,
+  prompt_msg_id    INTEGER NOT NULL DEFAULT 0,
+  html             TEXT NOT NULL DEFAULT '',
+  question         TEXT NOT NULL,
+  options          TEXT NOT NULL DEFAULT '[]',
+  allow_text       INTEGER NOT NULL DEFAULT 0,
+  agent            TEXT NOT NULL DEFAULT '',
+  project          TEXT NOT NULL DEFAULT '',
+  host             TEXT NOT NULL DEFAULT '',
+  topic            TEXT NOT NULL DEFAULT '',
+  status           TEXT NOT NULL,
+  answer_option    INTEGER,
+  answer_text      TEXT,
+  answered_by_id   INTEGER,
+  answered_by_name TEXT,
+  answered_at      INTEGER,
+  acked_at         INTEGER,
+  created_at       INTEGER NOT NULL,
+  expires_at       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS questions_status ON questions(status, expires_at);
+CREATE INDEX IF NOT EXISTS questions_msg ON questions(chat_id, message_id);
+CREATE INDEX IF NOT EXISTS questions_prompt ON questions(chat_id, prompt_msg_id);
+CREATE TABLE IF NOT EXISTS seen_chats (
+  id INTEGER PRIMARY KEY, title TEXT, type TEXT, last_seen INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS seen_users (
+  id INTEGER PRIMARY KEY, name TEXT, username TEXT, last_seen INTEGER NOT NULL
+);
+`
+
+// Open abre (o crea) la base. Si existe legacyJSON (el topics.json de la v1) y
+// la tabla de temas está vacía, lo importa y lo renombra a *.migrated.
+func Open(path, legacyJSON string) (*Store, error) {
+	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=temp_store(memory)&_pragma=foreign_keys(on)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &s.m); err != nil {
-			return nil, fmt.Errorf("store %s corrupto: %w", path, err)
+	db.SetMaxOpenConns(1) // un escritor; evita SQLITE_BUSY
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("schema: %w", err)
+	}
+	s := &Store{db: db}
+	if legacyJSON != "" {
+		if err := s.migrateJSON(legacyJSON); err != nil {
+			db.Close()
+			return nil, err
 		}
 	}
 	return s, nil
 }
 
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) migrateJSON(path string) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM topics`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 && len(b) > 0 {
+		var m map[string]int
+		if err := json.Unmarshal(b, &m); err != nil {
+			return fmt.Errorf("migrando %s: %w", path, err)
+		}
+		for k, v := range m {
+			if err := s.Set(k, v); err != nil {
+				return err
+			}
+		}
+	}
+	return os.Rename(path, path+".migrated")
+}
+
+// ---------- topics ----------
+
 func (s *Store) Get(topic string) (int, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id, ok := s.m[topic]
-	return id, ok
+	var id int
+	err := s.db.QueryRow(`SELECT thread_id FROM topics WHERE name = ?`, topic).Scan(&id)
+	return id, err == nil
 }
 
 func (s *Store) Set(topic string, threadID int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.m[topic] = threadID
-	return s.flush()
+	_, err := s.db.Exec(`INSERT INTO topics(name, thread_id) VALUES(?, ?)
+		ON CONFLICT(name) DO UPDATE SET thread_id = excluded.thread_id`, topic, threadID)
+	return err
 }
 
 // DeleteIf borra la entrada solo si sigue apuntando a threadID.
 func (s *Store) DeleteIf(topic string, threadID int) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.m[topic] != threadID {
-		return nil
-	}
-	delete(s.m, topic)
-	return s.flush()
+	_, err := s.db.Exec(`DELETE FROM topics WHERE name = ? AND thread_id = ?`, topic, threadID)
+	return err
 }
 
-// flush escribe de forma atómica: archivo temporal en el mismo dir + rename.
-func (s *Store) flush() error {
-	b, err := json.MarshalIndent(s.m, "", "  ")
+// ---------- kv ----------
+
+func (s *Store) UpdateOffset() (int, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM kv WHERE key = 'update_offset'`).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(v)
+}
+
+func (s *Store) SetUpdateOffset(off int) error {
+	_, err := s.db.Exec(`INSERT INTO kv(key, value) VALUES('update_offset', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, strconv.Itoa(off))
+	return err
+}
+
+// ---------- seen ----------
+
+type SeenChat struct {
+	ID       int64     `json:"id"`
+	Title    string    `json:"title"`
+	Type     string    `json:"type"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+type SeenUser struct {
+	ID       int64     `json:"id"`
+	Name     string    `json:"name"`
+	Username string    `json:"username,omitempty"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
+func (s *Store) SeeChat(id int64, title, typ string) error {
+	_, err := s.db.Exec(`INSERT INTO seen_chats(id, title, type, last_seen) VALUES(?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET title = excluded.title, type = excluded.type, last_seen = excluded.last_seen`,
+		id, title, typ, time.Now().Unix())
+	return err
+}
+
+func (s *Store) SeeUser(id int64, name, username string) error {
+	_, err := s.db.Exec(`INSERT INTO seen_users(id, name, username, last_seen) VALUES(?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name, username = excluded.username, last_seen = excluded.last_seen`,
+		id, name, username, time.Now().Unix())
+	return err
+}
+
+func (s *Store) Seen() ([]SeenChat, []SeenUser, error) {
+	var chats []SeenChat
+	rows, err := s.db.Query(`SELECT id, coalesce(title,''), coalesce(type,''), last_seen FROM seen_chats ORDER BY last_seen DESC`)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var c SeenChat
+		var ts int64
+		if err := rows.Scan(&c.ID, &c.Title, &c.Type, &ts); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		c.LastSeen = time.Unix(ts, 0).UTC()
+		chats = append(chats, c)
+	}
+	rows.Close()
+
+	var users []SeenUser
+	rows, err = s.db.Query(`SELECT id, coalesce(name,''), coalesce(username,''), last_seen FROM seen_users ORDER BY last_seen DESC`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var u SeenUser
+		var ts int64
+		if err := rows.Scan(&u.ID, &u.Name, &u.Username, &ts); err != nil {
+			return nil, nil, err
+		}
+		u.LastSeen = time.Unix(ts, 0).UTC()
+		users = append(users, u)
+	}
+	return chats, users, rows.Err()
+}
+
+// ---------- questions ----------
+
+const (
+	StatusPending   = "pending"
+	StatusAnswered  = "answered"
+	StatusExpired   = "expired"
+	StatusCancelled = "cancelled"
+)
+
+type Question struct {
+	ID          string
+	ChatID      string
+	ThreadID    int
+	MessageID   int
+	PromptMsgID int // mensaje con ForceReply (texto libre), si se pidió
+	HTML        string
+	Question    string
+	Options     []string
+	AllowText   bool
+	Agent       string
+	Project     string
+	Host        string
+	Topic       string
+	Status      string
+	AnswerIndex *int
+	AnswerText  string
+	AnsweredBy  int64
+	AnsweredByN string
+	AnsweredAt  time.Time
+	AckedAt     time.Time
+	CreatedAt   time.Time
+	ExpiresAt   time.Time
+}
+
+const qCols = `id, chat_id, thread_id, message_id, prompt_msg_id, html, question, options, allow_text,
+	agent, project, host, topic, status, answer_option, coalesce(answer_text,''), coalesce(answered_by_id,0),
+	coalesce(answered_by_name,''), coalesce(answered_at,0), coalesce(acked_at,0), created_at, expires_at`
+
+type scanner interface{ Scan(...any) error }
+
+func scanQ(r scanner) (*Question, error) {
+	var q Question
+	var opts string
+	var allow int
+	var ansIdx sql.NullInt64
+	var answeredAt, ackedAt, created, expires int64
+	err := r.Scan(&q.ID, &q.ChatID, &q.ThreadID, &q.MessageID, &q.PromptMsgID, &q.HTML, &q.Question, &opts, &allow,
+		&q.Agent, &q.Project, &q.Host, &q.Topic, &q.Status, &ansIdx, &q.AnswerText, &q.AnsweredBy,
+		&q.AnsweredByN, &answeredAt, &ackedAt, &created, &expires)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal([]byte(opts), &q.Options)
+	q.AllowText = allow != 0
+	if ansIdx.Valid {
+		i := int(ansIdx.Int64)
+		q.AnswerIndex = &i
+	}
+	if answeredAt > 0 {
+		q.AnsweredAt = time.Unix(answeredAt, 0).UTC()
+	}
+	if ackedAt > 0 {
+		q.AckedAt = time.Unix(ackedAt, 0).UTC()
+	}
+	q.CreatedAt = time.Unix(created, 0).UTC()
+	q.ExpiresAt = time.Unix(expires, 0).UTC()
+	return &q, nil
+}
+
+func (s *Store) InsertQuestion(q *Question) error {
+	opts, _ := json.Marshal(q.Options)
+	_, err := s.db.Exec(`INSERT INTO questions(id, chat_id, thread_id, message_id, prompt_msg_id, html, question,
+		options, allow_text, agent, project, host, topic, status, created_at, expires_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		q.ID, q.ChatID, q.ThreadID, q.MessageID, q.PromptMsgID, q.HTML, q.Question, string(opts), boolInt(q.AllowText),
+		q.Agent, q.Project, q.Host, q.Topic, q.Status, q.CreatedAt.Unix(), q.ExpiresAt.Unix())
+	return err
+}
+
+// MarkSent guarda dónde quedó publicada la pregunta.
+func (s *Store) MarkSent(id string, threadID, messageID, promptID int, html string) error {
+	_, err := s.db.Exec(`UPDATE questions SET thread_id = ?, message_id = ?, prompt_msg_id = ?, html = ? WHERE id = ?`,
+		threadID, messageID, promptID, html, id)
+	return err
+}
+
+func (s *Store) SetPromptMsgID(id string, promptID int) error {
+	_, err := s.db.Exec(`UPDATE questions SET prompt_msg_id = ? WHERE id = ?`, promptID, id)
+	return err
+}
+
+func (s *Store) GetQuestion(id string) (*Question, error) {
+	return scanQ(s.db.QueryRow(`SELECT `+qCols+` FROM questions WHERE id = ?`, id))
+}
+
+// QuestionByMessage busca la pregunta pendiente a la que responde un reply:
+// el mensaje original o el prompt de ForceReply.
+func (s *Store) QuestionByMessage(chatID string, msgID int) (*Question, error) {
+	return scanQ(s.db.QueryRow(`SELECT `+qCols+` FROM questions
+		WHERE chat_id = ? AND (message_id = ? OR (prompt_msg_id = ? AND prompt_msg_id != 0))
+		ORDER BY created_at DESC LIMIT 1`, chatID, msgID, msgID))
+}
+
+// Answer registra la respuesta solo si la pregunta sigue pendiente.
+// Regresa false si alguien más respondió antes (o expiró/cancelada).
+func (s *Store) Answer(id string, optIndex *int, text string, byID int64, byName string, at time.Time) (bool, error) {
+	var idx any
+	if optIndex != nil {
+		idx = *optIndex
+	}
+	res, err := s.db.Exec(`UPDATE questions SET status = 'answered', answer_option = ?, answer_text = ?,
+		answered_by_id = ?, answered_by_name = ?, answered_at = ?
+		WHERE id = ? AND status = 'pending'`, idx, text, byID, byName, at.Unix(), id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// Resolve cambia una pregunta pendiente a expired/cancelled.
+func (s *Store) Resolve(id, status string) (bool, error) {
+	res, err := s.db.Exec(`UPDATE questions SET status = ? WHERE id = ? AND status = 'pending'`, status, id)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// Ack marca la respuesta como consumida por el agente. Idempotente.
+func (s *Store) Ack(id string, at time.Time) error {
+	res, err := s.db.Exec(`UPDATE questions SET acked_at = coalesce(acked_at, ?) WHERE id = ?`, at.Unix(), id)
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(s.path)
-	f, err := os.CreateTemp(dir, ".topics-*.json")
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) CountPending() (int, error) {
+	var n int
+	err := s.db.QueryRow(`SELECT count(*) FROM questions WHERE status = 'pending'`).Scan(&n)
+	return n, err
+}
+
+// DueExpired lista pendientes cuyo plazo venció.
+func (s *Store) DueExpired(now time.Time) ([]*Question, error) {
+	return s.list(`WHERE status = 'pending' AND expires_at <= ?`, now.Unix())
+}
+
+// Filter para listar preguntas.
+type Filter struct {
+	Status  string // "" = todas
+	Unacked bool   // solo resueltas sin ack (answered/expired/cancelled)
+	Agent   string
+	Project string
+	Limit   int
+}
+
+func (s *Store) ListQuestions(f Filter) ([]*Question, error) {
+	where := `WHERE 1=1`
+	var args []any
+	if f.Status != "" {
+		where += ` AND status = ?`
+		args = append(args, f.Status)
+	}
+	if f.Unacked {
+		where += ` AND status != 'pending' AND acked_at IS NULL`
+	}
+	if f.Agent != "" {
+		where += ` AND agent = ?`
+		args = append(args, f.Agent)
+	}
+	if f.Project != "" {
+		where += ` AND project = ?`
+		args = append(args, f.Project)
+	}
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+	where += ` ORDER BY created_at DESC LIMIT ` + strconv.Itoa(f.Limit)
+	return s.list(where, args...)
+}
+
+func (s *Store) list(where string, args ...any) ([]*Question, error) {
+	rows, err := s.db.QueryContext(context.Background(), `SELECT `+qCols+` FROM questions `+where, args...)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	tmp := f.Name()
-	defer os.Remove(tmp) // no-op si el rename funcionó
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
+	defer rows.Close()
+	var out []*Question
+	for rows.Next() {
+		q, err := scanQ(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, q)
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	return out, rows.Err()
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
 	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.path)
+	return 0
 }

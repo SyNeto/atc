@@ -69,30 +69,40 @@ func (s *Service) Notify(ctx context.Context, source string, r Request) (res Res
 		DisableNotification: r.Silent,
 	}
 
-	if isGeneral(r.Topic) {
-		res.MessageID, err = s.tg.SendMessage(ctx, params)
-		return res, err
-	}
-
-	threadID, err := s.resolveTopic(ctx, r.Topic)
-	if err != nil {
-		return res, err
-	}
-	params.MessageThreadID = threadID
-	res.MessageID, err = s.tg.SendMessage(ctx, params)
-
-	if telegram.IsThreadNotFound(err) {
-		s.log.Warn("topic: thread ya no existe, recreando", "topic", r.Topic, "thread_id", threadID)
-		threadID, err = s.recreateTopic(ctx, r.Topic, threadID)
-		if err != nil {
-			return res, err
-		}
-		params.MessageThreadID = threadID
-		res.MessageID, err = s.tg.SendMessage(ctx, params)
-	}
-	res.ThreadID = threadID
+	res.MessageID, res.ThreadID, err = s.Send(ctx, r.Topic, params)
 	return res, err
 }
+
+// Send publica params en el tema indicado ("" o "General" = sin thread): resuelve
+// o crea el tema y, si Telegram dice "thread not found", lo recrea y reintenta
+// una vez. Lo usan Notify y las preguntas.
+func (s *Service) Send(ctx context.Context, topic string, params telegram.SendParams) (msgID, threadID int, err error) {
+	params.ChatID = s.chatID
+	if isGeneral(topic) {
+		params.MessageThreadID = 0
+		msgID, err = s.tg.SendMessage(ctx, params)
+		return msgID, 0, err
+	}
+	threadID, err = s.resolveTopic(ctx, topic)
+	if err != nil {
+		return 0, 0, err
+	}
+	params.MessageThreadID = threadID
+	msgID, err = s.tg.SendMessage(ctx, params)
+	if telegram.IsThreadNotFound(err) {
+		s.log.Warn("topic: thread ya no existe, recreando", "topic", topic, "thread_id", threadID)
+		threadID, err = s.recreateTopic(ctx, topic, threadID)
+		if err != nil {
+			return 0, 0, err
+		}
+		params.MessageThreadID = threadID
+		msgID, err = s.tg.SendMessage(ctx, params)
+	}
+	return msgID, threadID, err
+}
+
+// ChatID es el chat configurado.
+func (s *Service) ChatID() string { return s.chatID }
 
 func (s *Service) resolveTopic(ctx context.Context, topic string) (int, error) {
 	s.topicMu.Lock()

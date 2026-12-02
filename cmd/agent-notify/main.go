@@ -1,12 +1,13 @@
 // agent-notify: servicio de notificaciones de agentes vía Telegram.
 //
 //	agent-notify serve        levanta HTTP (/healthz, /notify, /mcp)
-//	agent-notify whoami       lista chats/threads de getUpdates (setup de TELEGRAM_CHAT_ID)
+//	agent-notify whoami [s]   pide al servicio en marcha escuchar s seg. y lista chats/usuarios vistos
 //	agent-notify healthcheck  GET /healthz local; exit 0/1 (HEALTHCHECK de Docker)
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,10 +15,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
+	"agent-notify/internal/ask"
 	"agent-notify/internal/config"
 	"agent-notify/internal/httpapi"
 	"agent-notify/internal/mcpserver"
@@ -64,29 +67,45 @@ func serve(cfg config.Config, log *slog.Logger) error {
 	if err := cfg.ValidateServe(); err != nil {
 		return err
 	}
-	topics, err := store.Open(filepath.Join(cfg.DataDir, "topics.json"))
+	st, err := store.Open(filepath.Join(cfg.DataDir, "agent-notify.db"), filepath.Join(cfg.DataDir, "topics.json"))
 	if err != nil {
 		return err
 	}
+	defer st.Close()
+	if len(cfg.AllowedUserIDs) == 0 {
+		log.Warn("TELEGRAM_ALLOWED_USER_IDS vacío: nadie puede responder preguntas (usa whoami para obtener ids)")
+	}
+
 	tg := telegram.New(cfg.APIBase, cfg.BotToken, log)
-	svc := notify.NewService(tg, topics, cfg.ChatID, log)
-	handler := httpapi.New(svc, cfg.APIToken, mcpserver.New(svc, version, log), log)
+	svc := notify.NewService(tg, st, cfg.ChatID, log)
+	asks := ask.New(tg, svc, st, ask.Config{Allowed: cfg.AllowedUserIDs,
+		DefaultTTL: cfg.QuestionTTL, MaxTTL: cfg.QuestionMaxTTL}, log)
+	poller := ask.NewPoller(tg, st, asks.HandleUpdate, asks.Pending,
+		ask.PollerConfig{Mode: cfg.PollMode, Wait: cfg.PollWait, Interval: cfg.PollInterval}, log)
+	asks.OnCreate = poller.Wake
+
+	handler := httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, Poller: poller, APIToken: cfg.APIToken,
+		MCP: mcpserver.New(svc, asks, version, log), Log: log})
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second, // envío con reintentos (3×10 s + esperas)
+		WriteTimeout:      120 * time.Second, // envíos con reintentos, ?wait=50 y /admin/seen?listen=80
 		IdleTimeout:       120 * time.Second,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	go poller.Run(ctx)
+	go asks.RunExpirer(ctx, 15*time.Second)
+
 	errc := make(chan error, 1)
 	go func() {
-		log.Info("listening", "addr", srv.Addr, "version", version, "api_base", cfg.APIBase)
+		log.Info("listening", "addr", srv.Addr, "version", version, "api_base", cfg.APIBase,
+			"poll_mode", cfg.PollMode, "poll_wait", cfg.PollWait.String(), "allowed_users", len(cfg.AllowedUserIDs))
 		errc <- srv.ListenAndServe()
 	}()
 
@@ -104,61 +123,48 @@ func serve(cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
+// whoami consulta al servicio en ejecución (que es el único que puede leer de
+// Telegram): lo pone a escuchar unos segundos y lista chats y usuarios vistos.
+// Uso: docker compose exec agent-notify /agent-notify whoami [segundos]
 func whoami(cfg config.Config) error {
-	if cfg.BotToken == "" {
-		return errors.New("falta TELEGRAM_BOT_TOKEN en .env")
+	if cfg.APIToken == "" {
+		return errors.New("falta NOTIFY_API_TOKEN en .env")
 	}
-	tg := telegram.New(cfg.APIBase, cfg.BotToken, slog.New(slog.NewTextHandler(os.Stderr, nil)))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	ups, err := tg.GetUpdates(ctx)
+	listen := 60
+	if len(os.Args) > 2 {
+		if n, err := strconv.Atoi(os.Args[2]); err == nil && n >= 0 && n <= 80 {
+			listen = n
+		}
+	}
+	fmt.Printf("Escuchando %d s: manda ahora /start@syneto_lab_bot en el grupo…\n", listen)
+	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/admin/seen?listen=%d", cfg.Port, listen), nil)
+	req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
+	resp, err := (&http.Client{Timeout: time.Duration(listen+15) * time.Second}).Do(req)
 	if err != nil {
+		return fmt.Errorf("el servicio no responde (¿está arriba? usa 'docker compose exec'): %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("/admin/seen: HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Chats []store.SeenChat `json:"chats"`
+		Users []store.SeenUser `json:"users"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return err
 	}
-
-	type row struct {
-		chat   telegram.Chat
-		thread int
-	}
-	seen := map[[2]int64]bool{}
-	var rows []row
-	add := func(c *telegram.Chat, thread int) {
-		if c == nil {
-			return
-		}
-		k := [2]int64{c.ID, int64(thread)}
-		if !seen[k] {
-			seen[k] = true
-			rows = append(rows, row{*c, thread})
-		}
-	}
-	for _, u := range ups {
-		for _, m := range []*telegram.Message{u.Message, u.EditedMessage, u.ChannelPost} {
-			if m != nil {
-				add(m.Chat, m.MessageThreadID)
-			}
-		}
-		if u.MyChatMember != nil {
-			add(u.MyChatMember.Chat, 0)
-		}
-	}
-
-	if len(rows) == 0 {
-		fmt.Println("No hay updates recientes. Menciona a @syneto_lab_bot en el grupo (Telegram los guarda 24 h) y vuelve a correr whoami.")
-		fmt.Println("Si el bot tiene privacy mode activo, la mención explícita (@bot) es necesaria.")
-		return nil
-	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "CHAT_ID\tTITLE\tTYPE\tTHREAD_ID")
-	for _, r := range rows {
-		th := "-"
-		if r.thread != 0 {
-			th = fmt.Sprint(r.thread)
-		}
-		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", r.chat.ID, r.chat.Title, r.chat.Type, th)
+	fmt.Fprintln(tw, "\nCHAT_ID\tTITLE\tTYPE\tLAST_SEEN")
+	for _, c := range out.Chats {
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%s\n", c.ID, c.Title, c.Type, c.LastSeen.Format(time.DateTime))
+	}
+	fmt.Fprintln(tw, "\nUSER_ID\tNAME\tUSERNAME\tALLOWED\tLAST_SEEN")
+	for _, u := range out.Users {
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%v\t%s\n", u.ID, u.Name, u.Username, cfg.AllowedUserIDs[u.ID], u.LastSeen.Format(time.DateTime))
 	}
 	tw.Flush()
-	fmt.Println("\nCopia el CHAT_ID del supergrupo (empieza con -100) a TELEGRAM_CHAT_ID en .env.")
+	fmt.Println("\nTELEGRAM_CHAT_ID = el chat del supergrupo (-100…). TELEGRAM_ALLOWED_USER_IDS = ids separados por coma.")
 	return nil
 }
 

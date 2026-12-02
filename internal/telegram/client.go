@@ -28,6 +28,7 @@ type Client struct {
 	base        string
 	token       string
 	hc          *http.Client
+	timeout     time.Duration // por intento
 	log         *slog.Logger
 	maxAttempts int
 	backoffBase time.Duration
@@ -52,7 +53,8 @@ func New(base, token string, log *slog.Logger, opts ...Option) *Client {
 	c := &Client{
 		base:        strings.TrimRight(base, "/"),
 		token:       token,
-		hc:          &http.Client{Timeout: DefaultTimeout},
+		hc:          &http.Client{},
+		timeout:     DefaultTimeout,
 		log:         log,
 		maxAttempts: DefaultMaxAttempts,
 		backoffBase: 500 * time.Millisecond,
@@ -120,6 +122,10 @@ func (c *Client) redact(err error) error {
 // call ejecuta un método con reintentos: 429 respeta retry_after; 5xx y errores
 // de red usan backoff exponencial. Máximo maxAttempts intentos en total.
 func (c *Client) call(ctx context.Context, method string, params, result any) error {
+	return c.callWith(ctx, method, params, result, c.maxAttempts, c.timeout)
+}
+
+func (c *Client) callWith(ctx context.Context, method string, params, result any, attempts int, timeout time.Duration) error {
 	body, err := json.Marshal(params)
 	if err != nil {
 		return err
@@ -127,13 +133,13 @@ func (c *Client) call(ctx context.Context, method string, params, result any) er
 	url := c.base + "/bot" + c.token + "/" + method
 
 	var lastErr error
-	for attempt := 1; attempt <= c.maxAttempts; attempt++ {
-		wait, err := c.once(ctx, method, url, body, result, attempt)
+	for attempt := 1; attempt <= attempts; attempt++ {
+		wait, err := c.once(ctx, method, url, body, result, attempt, timeout)
 		if err == nil {
 			return nil
 		}
 		lastErr = err
-		if wait < 0 || attempt == c.maxAttempts {
+		if wait < 0 || attempt == attempts {
 			break
 		}
 		c.log.Warn("telegram retry", "method", method, "attempt", attempt, "wait", wait.String(), "error", err.Error())
@@ -145,7 +151,9 @@ func (c *Client) call(ctx context.Context, method string, params, result any) er
 }
 
 // once hace un intento. wait >= 0 significa "reintentable tras esperar wait".
-func (c *Client) once(ctx context.Context, method, url string, body []byte, result any, attempt int) (time.Duration, error) {
+func (c *Client) once(parent context.Context, method, url string, body []byte, result any, attempt int, timeout time.Duration) (time.Duration, error) {
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return -1, c.redact(err)
@@ -154,7 +162,7 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, resu
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		if ctx.Err() != nil {
+		if parent.Err() != nil {
 			return -1, c.redact(err)
 		}
 		return c.backoff(attempt), c.redact(err)
@@ -213,16 +221,42 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, resu
 // backoff exponencial: base, 2·base, 4·base…
 func (c *Client) backoff(attempt int) time.Duration { return c.backoffBase << (attempt - 1) }
 
+// InlineButton es un botón de inline keyboard (solo callback_data).
+type InlineButton struct {
+	Text         string `json:"text"`
+	CallbackData string `json:"callback_data"`
+}
+
+type InlineKeyboard struct {
+	InlineKeyboard [][]InlineButton `json:"inline_keyboard"`
+}
+
+// ForceReply abre el campo de respuesta en el cliente de Telegram.
+type ForceReply struct {
+	ForceReply            bool   `json:"force_reply"`
+	InputFieldPlaceholder string `json:"input_field_placeholder,omitempty"`
+	Selective             bool   `json:"selective,omitempty"`
+}
+
+type ReplyParameters struct {
+	MessageID                int  `json:"message_id"`
+	AllowSendingWithoutReply bool `json:"allow_sending_without_reply,omitempty"`
+}
+
+type LinkPreviewOptions struct {
+	IsDisabled bool `json:"is_disabled"`
+}
+
 // SendParams son los campos de sendMessage que usamos.
 type SendParams struct {
-	ChatID              string `json:"chat_id"`
-	Text                string `json:"text"`
-	ParseMode           string `json:"parse_mode,omitempty"`
-	MessageThreadID     int    `json:"message_thread_id,omitempty"`
-	DisableNotification bool   `json:"disable_notification,omitempty"`
-	LinkPreviewOptions  *struct {
-		IsDisabled bool `json:"is_disabled"`
-	} `json:"link_preview_options,omitempty"`
+	ChatID              string              `json:"chat_id"`
+	Text                string              `json:"text"`
+	ParseMode           string              `json:"parse_mode,omitempty"`
+	MessageThreadID     int                 `json:"message_thread_id,omitempty"`
+	DisableNotification bool                `json:"disable_notification,omitempty"`
+	LinkPreviewOptions  *LinkPreviewOptions `json:"link_preview_options,omitempty"`
+	ReplyMarkup         any                 `json:"reply_markup,omitempty"`
+	ReplyParameters     *ReplyParameters    `json:"reply_parameters,omitempty"`
 }
 
 // SendMessage envía un mensaje y regresa su message_id.
@@ -234,6 +268,37 @@ func (c *Client) SendMessage(ctx context.Context, p SendParams) (int, error) {
 		return 0, err
 	}
 	return msg.MessageID, nil
+}
+
+// EditParams son los campos de editMessageText que usamos.
+type EditParams struct {
+	ChatID             string              `json:"chat_id"`
+	MessageID          int                 `json:"message_id"`
+	Text               string              `json:"text"`
+	ParseMode          string              `json:"parse_mode,omitempty"`
+	ReplyMarkup        *InlineKeyboard     `json:"reply_markup,omitempty"`
+	LinkPreviewOptions *LinkPreviewOptions `json:"link_preview_options,omitempty"`
+}
+
+// EditMessageText reemplaza el texto (y quita los botones si ReplyMarkup es nil).
+// "message is not modified" no se considera error.
+func (c *Client) EditMessageText(ctx context.Context, p EditParams) error {
+	err := c.call(ctx, "editMessageText", p, nil)
+	var ae *APIError
+	if errors.As(err, &ae) && strings.Contains(ae.Description, "message is not modified") {
+		return nil
+	}
+	return err
+}
+
+// AnswerCallbackQuery quita el "cargando" del botón y opcionalmente muestra un aviso.
+func (c *Client) AnswerCallbackQuery(ctx context.Context, id, text string, alert bool) error {
+	p := map[string]any{"callback_query_id": id}
+	if text != "" {
+		p["text"] = text
+		p["show_alert"] = alert
+	}
+	return c.call(ctx, "answerCallbackQuery", p, nil)
 }
 
 // CreateForumTopic crea un tema y regresa su message_thread_id.
@@ -248,6 +313,26 @@ func (c *Client) CreateForumTopic(ctx context.Context, chatID, name string) (int
 	return t.MessageThreadID, nil
 }
 
+type User struct {
+	ID        int64  `json:"id"`
+	IsBot     bool   `json:"is_bot"`
+	FirstName string `json:"first_name"`
+	LastName  string `json:"last_name"`
+	Username  string `json:"username"`
+}
+
+// DisplayName: "Nombre Apellido" o @username.
+func (u User) DisplayName() string {
+	n := strings.TrimSpace(u.FirstName + " " + u.LastName)
+	if n == "" && u.Username != "" {
+		return "@" + u.Username
+	}
+	if n == "" {
+		return fmt.Sprint(u.ID)
+	}
+	return n
+}
+
 type Chat struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title"`
@@ -255,23 +340,45 @@ type Chat struct {
 }
 
 type Message struct {
-	MessageThreadID int   `json:"message_thread_id"`
-	Chat            *Chat `json:"chat"`
+	MessageID       int      `json:"message_id"`
+	MessageThreadID int      `json:"message_thread_id"`
+	From            *User    `json:"from"`
+	Chat            *Chat    `json:"chat"`
+	Text            string   `json:"text"`
+	ReplyToMessage  *Message `json:"reply_to_message"`
+}
+
+type CallbackQuery struct {
+	ID      string   `json:"id"`
+	From    User     `json:"from"`
+	Message *Message `json:"message"`
+	Data    string   `json:"data"`
 }
 
 type Update struct {
-	UpdateID      int      `json:"update_id"`
-	Message       *Message `json:"message"`
-	EditedMessage *Message `json:"edited_message"`
-	ChannelPost   *Message `json:"channel_post"`
+	UpdateID      int            `json:"update_id"`
+	Message       *Message       `json:"message"`
+	EditedMessage *Message       `json:"edited_message"`
+	ChannelPost   *Message       `json:"channel_post"`
+	CallbackQuery *CallbackQuery `json:"callback_query"`
 	MyChatMember  *struct {
 		Chat *Chat `json:"chat"`
 	} `json:"my_chat_member"`
 }
 
-// GetUpdates lee los updates pendientes sin confirmarlos (no manda offset).
-func (c *Client) GetUpdates(ctx context.Context) ([]Update, error) {
+// GetUpdates hace un long poll: Telegram retiene la petición hasta wait (máx. 50 s)
+// o hasta que llega algo. offset confirma (y descarta) todo lo anterior a él.
+// Un solo intento: el poller decide cuándo reintentar.
+func (c *Client) GetUpdates(ctx context.Context, offset int, wait time.Duration) ([]Update, error) {
+	p := map[string]any{
+		"timeout":         int(wait / time.Second),
+		"limit":           100,
+		"allowed_updates": []string{"message", "callback_query", "my_chat_member"},
+	}
+	if offset > 0 {
+		p["offset"] = offset
+	}
 	var ups []Update
-	err := c.call(ctx, "getUpdates", map[string]any{"limit": 100, "timeout": 0}, &ups)
+	err := c.callWith(ctx, "getUpdates", p, &ups, 1, wait+c.timeout)
 	return ups, err
 }

@@ -1,27 +1,47 @@
-// Package mcpserver expone la tool MCP "notify" por streamable HTTP.
+// Package mcpserver expone las tools MCP (notify, ask, get_answer, ack_answer, cancel_question)
+// por streamable HTTP.
 package mcpserver
 
 import (
 	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"agent-notify/internal/ask"
 	"agent-notify/internal/notify"
+	"agent-notify/internal/store"
 )
 
-const toolDescription = `Envía una notificación por Telegram al usuario (grupo "SyNeto Lab").
+const notifyDescription = `Envía una notificación por Telegram al usuario (grupo "SyNeto Lab").
 
 Úsala SOLO en estos casos:
 - Terminaste una tarea larga que el usuario pidió (status "success", o "error" si falló).
 - Estás bloqueado y no puedes continuar sin el usuario (status "error").
-- Necesitas una decisión, aprobación o input del usuario (status "waiting").
+- Necesitas que el usuario sepa algo importante, sin pedirle respuesta (status "info").
 
+Si necesitas una DECISIÓN del usuario, usa "ask" en lugar de esta tool.
 NO la uses por cada paso, por avances intermedios ni para tareas cortas en las que el usuario está presente.
 Escribe un mensaje breve y accionable: qué hiciste o qué necesitas, y dónde (repo/rama/archivo).`
 
-type Input struct {
+const askDescription = `Hace una pregunta al usuario por Telegram y regresa un id para leer la respuesta.
+
+Úsala cuando necesites una decisión o aprobación del usuario y él NO está atendiendo esta sesión
+(p. ej. una tarea larga desatendida). Si el usuario está presente en el chat, pregúntale ahí.
+
+- options: 2-10 respuestas cortas (aparecen como botones). Ej. ["Sí, despliega", "No", "Espera"].
+- allow_text: true para que también pueda escribir una respuesta libre (default: true si no hay options).
+- ttl_seconds: cuánto esperar antes de que expire (default 1 h, máx. 24 h).
+- wait_seconds: espera opcional (máx. 50) por la respuesta antes de regresar.
+
+Flujo: ask → get_answer(id, wait_seconds=50) en ciclo mientras status sea "pending" →
+actúa según answer → ack_answer(id) para marcarla como consumida. Si status es "expired",
+decide un default seguro (normalmente NO hacer la acción riesgosa) e infórmalo.
+Las respuestas sin ack se pueden recuperar con list_unacked tras un reinicio.`
+
+type NotifyInput struct {
 	Message string `json:"message" jsonschema:"texto de la notificación: qué pasó o qué necesitas del usuario"`
 	Status  string `json:"status,omitempty" jsonschema:"success | error | info | waiting (default info)"`
 	Title   string `json:"title,omitempty" jsonschema:"título corto opcional"`
@@ -31,27 +51,132 @@ type Input struct {
 	Silent  bool   `json:"silent,omitempty" jsonschema:"true para notificar sin sonido"`
 }
 
-type Output struct {
+type NotifyOutput struct {
 	OK        bool `json:"ok"`
 	MessageID int  `json:"message_id"`
+}
+
+type AskInput struct {
+	Question    string   `json:"question" jsonschema:"la pregunta, con el contexto mínimo para decidir desde el celular"`
+	Options     []string `json:"options,omitempty" jsonschema:"respuestas posibles (botones), máx. 10, cada una ≤ 60 caracteres"`
+	AllowText   *bool    `json:"allow_text,omitempty" jsonschema:"permitir respuesta libre además de los botones"`
+	Title       string   `json:"title,omitempty" jsonschema:"título corto opcional"`
+	Project     string   `json:"project,omitempty" jsonschema:"nombre del repo o proyecto"`
+	Topic       string   `json:"topic,omitempty" jsonschema:"tema del grupo de Telegram; omítelo para General"`
+	Agent       string   `json:"agent,omitempty" jsonschema:"tu nombre de agente: claude-code, opencode, kiro…"`
+	TTLSeconds  int      `json:"ttl_seconds,omitempty" jsonschema:"segundos antes de expirar (30 a 86400; default 3600)"`
+	WaitSeconds int      `json:"wait_seconds,omitempty" jsonschema:"segundos a esperar la respuesta antes de regresar (0-50)"`
+}
+
+type IDInput struct {
+	ID string `json:"id" jsonschema:"id de la pregunta (lo regresa ask)"`
+}
+
+type GetInput struct {
+	ID          string `json:"id" jsonschema:"id de la pregunta (lo regresa ask)"`
+	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"si sigue pendiente, esperar hasta N segundos (0-50, default 50)"`
+}
+
+type ListInput struct {
+	Agent   string `json:"agent,omitempty" jsonschema:"filtrar por agente"`
+	Project string `json:"project,omitempty" jsonschema:"filtrar por proyecto"`
+}
+
+type ListOutput struct {
+	Questions []ask.View `json:"questions"`
 }
 
 // New regresa el http.Handler para montar en /mcp.
 // Stateless: cada POST es independiente, así un reinicio del contenedor no
 // invalida las sesiones de los agentes conectados.
-func New(svc *notify.Service, version string, log *slog.Logger) http.Handler {
+func New(svc *notify.Service, asks *ask.Service, version string, log *slog.Logger) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "agent-notify", Version: version}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "notify", Description: toolDescription},
-		func(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, Output, error) {
+
+	mcp.AddTool(server, &mcp.Tool{Name: "notify", Description: notifyDescription},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in NotifyInput) (*mcp.CallToolResult, NotifyOutput, error) {
 			res, err := svc.Notify(ctx, "mcp", notify.Request{
 				Message: in.Message, Status: in.Status, Title: in.Title, Project: in.Project,
 				Topic: in.Topic, Agent: in.Agent, Silent: in.Silent,
 			})
 			if err != nil {
-				return nil, Output{}, err
+				return nil, NotifyOutput{}, err
 			}
-			return nil, Output{OK: true, MessageID: res.MessageID}, nil
+			return nil, NotifyOutput{OK: true, MessageID: res.MessageID}, nil
 		})
+
+	if asks != nil {
+		mcp.AddTool(server, &mcp.Tool{Name: "ask", Description: askDescription},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in AskInput) (*mcp.CallToolResult, ask.View, error) {
+				q, err := asks.Ask(ctx, "mcp", ask.Request{Question: in.Question, Options: in.Options,
+					AllowText: in.AllowText, Title: in.Title, Agent: in.Agent, Project: in.Project,
+					Topic: in.Topic, TTLSeconds: in.TTLSeconds})
+				if err != nil {
+					return nil, ask.View{}, err
+				}
+				if in.WaitSeconds > 0 {
+					if q, err = asks.Get(ctx, q.ID, time.Duration(in.WaitSeconds)*time.Second); err != nil {
+						return nil, ask.View{}, err
+					}
+				}
+				return nil, ask.ToView(q), nil
+			})
+
+		mcp.AddTool(server, &mcp.Tool{Name: "get_answer", Description: "Lee el estado de una pregunta hecha con ask. " +
+			"Si sigue \"pending\", espera hasta wait_seconds (default 50) a que el usuario responda. " +
+			"Status: pending | answered | expired | cancelled. Tras actuar sobre la respuesta, llama ack_answer."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in GetInput) (*mcp.CallToolResult, ask.View, error) {
+				wait := in.WaitSeconds
+				if wait == 0 {
+					wait = 50
+				}
+				q, err := asks.Get(ctx, in.ID, time.Duration(wait)*time.Second)
+				if err != nil {
+					return nil, ask.View{}, err
+				}
+				return nil, ask.ToView(q), nil
+			})
+
+		mcp.AddTool(server, &mcp.Tool{Name: "ack_answer", Description: "Marca como consumida la respuesta " +
+			"(o la expiración) de una pregunta. Llámala después de actuar según la respuesta; las que no tienen ack " +
+			"aparecen en list_unacked."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in IDInput) (*mcp.CallToolResult, ask.View, error) {
+				q, err := asks.Ack(in.ID)
+				if err != nil {
+					return nil, ask.View{}, err
+				}
+				return nil, ask.ToView(q), nil
+			})
+
+		mcp.AddTool(server, &mcp.Tool{Name: "cancel_question", Description: "Retira una pregunta pendiente " +
+			"que ya no necesitas (el mensaje en Telegram queda marcado como cancelado)."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in IDInput) (*mcp.CallToolResult, ask.View, error) {
+				q, err := asks.Cancel(ctx, in.ID)
+				if err != nil {
+					return nil, ask.View{}, err
+				}
+				return nil, ask.ToView(q), nil
+			})
+
+		mcp.AddTool(server, &mcp.Tool{Name: "list_unacked", Description: "Lista preguntas ya resueltas " +
+			"(respondidas, expiradas o canceladas) cuya respuesta aún no tiene ack. Úsala al retomar trabajo " +
+			"para no perder decisiones del usuario."},
+			func(ctx context.Context, _ *mcp.CallToolRequest, in ListInput) (*mcp.CallToolResult, ListOutput, error) {
+				qs, err := asks.List(storeFilter(in))
+				if err != nil {
+					return nil, ListOutput{}, err
+				}
+				out := ListOutput{Questions: []ask.View{}}
+				for _, q := range qs {
+					out.Questions = append(out.Questions, ask.ToView(q))
+				}
+				return nil, out, nil
+			})
+	}
+
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, Logger: log})
+}
+
+func storeFilter(in ListInput) store.Filter {
+	return store.Filter{Unacked: true, Agent: in.Agent, Project: in.Project}
 }

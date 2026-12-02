@@ -20,7 +20,7 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func newSvc(t *testing.T, f *telegramtest.Fake, path string) *notify.Service {
 	t.Helper()
-	st, err := store.Open(path)
+	st, err := store.Open(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func newSvc(t *testing.T, f *telegramtest.Fake, path string) *notify.Service {
 
 func TestNotifyGeneral(t *testing.T) {
 	f := telegramtest.New(t)
-	svc := newSvc(t, f, filepath.Join(t.TempDir(), "topics.json"))
+	svc := newSvc(t, f, filepath.Join(t.TempDir(), "agent-notify.db"))
 	for _, topic := range []string{"", "General", "general"} {
 		res, err := svc.Notify(context.Background(), "test", notify.Request{Message: "hola", Status: "success", Topic: topic, Silent: true})
 		if err != nil || res.MessageID == 0 {
@@ -49,7 +49,7 @@ func TestNotifyGeneral(t *testing.T) {
 
 func TestNotifyInvalid(t *testing.T) {
 	f := telegramtest.New(t)
-	svc := newSvc(t, f, filepath.Join(t.TempDir(), "topics.json"))
+	svc := newSvc(t, f, filepath.Join(t.TempDir(), "agent-notify.db"))
 	_, err := svc.Notify(context.Background(), "test", notify.Request{})
 	if !errors.Is(err, notify.ErrInvalid) || len(f.Calls("")) != 0 {
 		t.Fatalf("err=%v calls=%d", err, len(f.Calls("")))
@@ -58,7 +58,7 @@ func TestNotifyInvalid(t *testing.T) {
 
 func TestTopicCreatedPersistedAndReused(t *testing.T) {
 	f := telegramtest.New(t)
-	path := filepath.Join(t.TempDir(), "topics.json")
+	path := filepath.Join(t.TempDir(), "agent-notify.db")
 	svc := newSvc(t, f, path)
 	ctx := context.Background()
 
@@ -90,7 +90,7 @@ func TestTopicCreatedPersistedAndReused(t *testing.T) {
 
 func TestTopicConcurrentCreatesOnce(t *testing.T) {
 	f := telegramtest.New(t)
-	svc := newSvc(t, f, filepath.Join(t.TempDir(), "topics.json"))
+	svc := newSvc(t, f, filepath.Join(t.TempDir(), "agent-notify.db"))
 	var wg sync.WaitGroup
 	for range 10 {
 		wg.Add(1)
@@ -109,7 +109,7 @@ func TestTopicConcurrentCreatesOnce(t *testing.T) {
 
 func TestThreadNotFoundRecreates(t *testing.T) {
 	f := telegramtest.New(t)
-	path := filepath.Join(t.TempDir(), "topics.json")
+	path := filepath.Join(t.TempDir(), "agent-notify.db")
 	svc := newSvc(t, f, path)
 	ctx := context.Background()
 
@@ -126,7 +126,7 @@ func TestThreadNotFoundRecreates(t *testing.T) {
 	if r2.ThreadID == r1.ThreadID || len(f.Calls("createForumTopic")) != 2 {
 		t.Fatalf("r1=%d r2=%d creates=%d", r1.ThreadID, r2.ThreadID, len(f.Calls("createForumTopic")))
 	}
-	st, _ := store.Open(path)
+	st, _ := store.Open(path, "")
 	if id, _ := st.Get("t"); id != r2.ThreadID {
 		t.Fatalf("store=%d want %d", id, r2.ThreadID)
 	}
@@ -134,7 +134,7 @@ func TestThreadNotFoundRecreates(t *testing.T) {
 
 func TestThreadNotFoundRetriesOnlyOnce(t *testing.T) {
 	f := telegramtest.New(t)
-	svc := newSvc(t, f, filepath.Join(t.TempDir(), "topics.json"))
+	svc := newSvc(t, f, filepath.Join(t.TempDir(), "agent-notify.db"))
 	notFound := telegramtest.Reply{Status: 400, Body: `{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}`}
 	f.Enqueue("sendMessage", notFound, notFound, notFound)
 	_, err := svc.Notify(context.Background(), "test", notify.Request{Message: "x", Topic: "t"})

@@ -32,6 +32,18 @@ type Fake struct {
 	nextTh  int
 	// Threads válidos; si un sendMessage usa otro, responde "thread not found".
 	threads map[int]bool
+	updates []map[string]any
+	nextUp  int
+}
+
+// PushUpdate encola un update (se le asigna update_id) para getUpdates.
+func (f *Fake) PushUpdate(u map[string]any) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nextUp++
+	u["update_id"] = f.nextUp
+	f.updates = append(f.updates, u)
+	return f.nextUp
 }
 
 func New(t *testing.T) *Fake {
@@ -103,7 +115,19 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 		f.threads[f.nextTh] = true
 		writeOK(w, map[string]any{"message_thread_id": f.nextTh, "name": params["name"]})
 	case "getUpdates":
-		writeOK(w, []any{})
+		off := 0
+		if v, ok := params["offset"].(float64); ok {
+			off = int(v)
+		}
+		out := []any{}
+		for _, u := range f.updates {
+			if u["update_id"].(int) >= off {
+				out = append(out, u)
+			}
+		}
+		writeOK(w, out)
+	case "editMessageText", "answerCallbackQuery":
+		writeOK(w, true)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"ok":false,"error_code":404,"description":"Not Found"}`))

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -22,6 +23,13 @@ type Config struct {
 	Port     int
 	APIBase  string
 	DataDir  string
+
+	AllowedUserIDs map[int64]bool
+	PollMode       string
+	PollWait       time.Duration
+	PollInterval   time.Duration
+	QuestionTTL    time.Duration
+	QuestionMaxTTL time.Duration
 }
 
 // Load lee el entorno. No valida campos obligatorios: eso depende del subcomando.
@@ -40,6 +48,34 @@ func Load() (Config, error) {
 	if c.DataDir == "" {
 		c.DataDir = DefaultDataDir
 	}
+	c.AllowedUserIDs = map[int64]bool{}
+	for _, f := range strings.FieldsFunc(os.Getenv("TELEGRAM_ALLOWED_USER_IDS"), func(r rune) bool { return r == ',' || r == ' ' }) {
+		id, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			return c, fmt.Errorf("TELEGRAM_ALLOWED_USER_IDS: %q no es un id numérico", f)
+		}
+		c.AllowedUserIDs[id] = true
+	}
+
+	c.PollMode = strings.TrimSpace(os.Getenv("POLL_MODE"))
+	if c.PollMode == "" {
+		c.PollMode = "on-demand"
+	}
+	if c.PollMode != "on-demand" && c.PollMode != "always" && c.PollMode != "off" {
+		return c, fmt.Errorf("POLL_MODE debe ser on-demand, always u off (es %q)", c.PollMode)
+	}
+	var err error
+	if c.PollWait, err = seconds("POLL_WAIT_SECONDS", 50, 0, 50); err != nil {
+		return c, err
+	}
+	if c.PollInterval, err = seconds("POLL_INTERVAL_SECONDS", 0, 0, 3600); err != nil {
+		return c, err
+	}
+	if c.QuestionTTL, err = seconds("QUESTION_TTL_SECONDS", 3600, 30, 86400); err != nil {
+		return c, err
+	}
+	c.QuestionMaxTTL = 24 * time.Hour
+
 	if p := strings.TrimSpace(os.Getenv("NOTIFY_PORT")); p != "" {
 		n, err := strconv.Atoi(p)
 		if err != nil || n < 1 || n > 65535 {
@@ -67,4 +103,16 @@ func (c Config) ValidateServe() error {
 		errs = append(errs, errors.New("NOTIFY_API_TOKEN es demasiado corto (mínimo 32 caracteres)"))
 	}
 	return errors.Join(errs...)
+}
+
+func seconds(name string, def, lo, hi int) (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return time.Duration(def) * time.Second, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < lo || n > hi {
+		return 0, fmt.Errorf("%s debe ser un entero entre %d y %d (es %q)", name, lo, hi, v)
+	}
+	return time.Duration(n) * time.Second, nil
 }

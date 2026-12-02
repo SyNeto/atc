@@ -8,6 +8,7 @@ conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-notify"
 
 mkdir -p "$HOME/.local/bin" "$conf_dir"
 install -m 755 "$here/tg-notify" "$HOME/.local/bin/tg-notify"
+install -m 755 "$here/tg-ask" "$HOME/.local/bin/tg-ask"
 install -m 755 "$here/hooks/claude-notification.sh" "$HOME/.local/bin/agent-notify-claude-hook"
 
 if [[ ! -f "$conf_dir/env" ]]; then
