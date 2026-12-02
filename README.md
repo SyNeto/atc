@@ -134,6 +134,7 @@ Todo se configura en el `.env` del host. La lista completa está en [.env.exampl
 | [docs/api.md](docs/api.md) | Referencia de HTTP, MCP y CLIs |
 | [docs/architecture.md](docs/architecture.md) | Diseño interno y por qué se decidió así |
 | [docs/security.md](docs/security.md) | Modelo de amenazas, manejo de secretos y recomendaciones |
+| [docs/roadmap.md](docs/roadmap.md) | Hacia Asentir: equipos, llaves por agente, backoffice y fases |
 | [AGENTS.md](AGENTS.md) | Para agentes (y humanos) que modifican este repo |
 
 ## Desarrollo
