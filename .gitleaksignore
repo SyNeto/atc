@@ -1,0 +1,2 @@
+# Falso positivo: token de prueba del test HTTP (valor ficticio) en commits anteriores.
+85d3a59205726516cc0bae7281b41bd986dc197b:internal/httpapi/httpapi_test.go:generic-api-key:25

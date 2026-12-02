@@ -66,7 +66,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 }
 
 func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
-	out := map[string]any{"ok": true}
+	out := map[string]any{"ok": true, "configured": s.Notify.ChatID() != ""}
 	if s.Poller != nil {
 		out["poller"] = s.Poller.Status()
 	}
@@ -90,6 +90,8 @@ func (s *Server) notify(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, notify.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+	case errors.Is(err, notify.ErrNotConfigured):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
 	case err != nil:
 		writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "error": err.Error()})
 	default:
@@ -105,6 +107,8 @@ func (s *Server) askErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ask.ErrInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+	case errors.Is(err, notify.ErrNotConfigured):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": err.Error()})
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"ok": false, "error": "pregunta no encontrada"})
 	default:

@@ -23,7 +23,7 @@ import (
 	"agent-notify/internal/telegram/telegramtest"
 )
 
-const apiToken = "0123456789abcdef0123456789abcdef"
+const apiToken = "0123456789abcdef0123456789abcdef" // gitleaks:allow (token de prueba, no es real)
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -207,7 +207,7 @@ func TestQuestionsHTTPFlow(t *testing.T) {
 	go func() {
 		time.Sleep(100 * time.Millisecond)
 		asks.HandleUpdate(context.Background(), telegram.Update{CallbackQuery: &telegram.CallbackQuery{
-			ID: "cb", From: telegram.User{ID: 42, FirstName: "Ernesto"}, Data: "q:" + id + ":0"}})
+			ID: "cb", From: telegram.User{ID: 42, FirstName: "Ana"}, Data: "q:" + id + ":0"}})
 	}()
 	resp, m = get(t, srv.URL+"/questions/"+id+"?wait=10")
 	ans, _ := m["answer"].(map[string]any)
@@ -288,5 +288,32 @@ func TestMCPAskFlow(t *testing.T) {
 	res, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "ack_answer", Arguments: map[string]any{"id": id}})
 	if err != nil || res.IsError || res.StructuredContent.(map[string]any)["acked"] != true {
 		t.Fatalf("ack res=%+v err=%v", res, err)
+	}
+}
+
+func TestSetupModeWithoutChatID(t *testing.T) {
+	f := telegramtest.New(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "agent-notify.db"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tg := telegram.New(f.URL, telegramtest.Token, quiet)
+	svc := notify.NewService(tg, st, "", quiet)
+	asks := ask.New(tg, svc, st, ask.Config{Allowed: map[int64]bool{42: true}}, quiet)
+	srv := httptest.NewServer(httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, APIToken: apiToken, Log: quiet}))
+	defer srv.Close()
+
+	for _, c := range []struct{ path, body string }{{"/notify", `{"message":"x"}`}, {"/questions", `{"question":"x"}`}} {
+		resp, m := post(t, srv.URL+c.path, "Bearer "+apiToken, c.body)
+		if resp.StatusCode != 503 || !strings.Contains(m["error"].(string), "TELEGRAM_CHAT_ID") {
+			t.Errorf("%s → %d %v", c.path, resp.StatusCode, m)
+		}
+	}
+	_, m := get(t, srv.URL+"/healthz")
+	if m["configured"] != false {
+		t.Fatalf("healthz=%v", m)
+	}
+	if len(f.Calls("")) != 0 {
+		t.Fatal("no debe llamar a Telegram sin chat_id")
 	}
 }

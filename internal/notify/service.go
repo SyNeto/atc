@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -15,6 +16,9 @@ type Sender interface {
 	SendMessage(ctx context.Context, p telegram.SendParams) (int, error)
 	CreateForumTopic(ctx context.Context, chatID, name string) (int, error)
 }
+
+// ErrNotConfigured: falta TELEGRAM_CHAT_ID (modo configuración).
+var ErrNotConfigured = errors.New("falta TELEGRAM_CHAT_ID: obtén el chat_id con 'agent-notify whoami' y reinicia")
 
 type Result struct {
 	MessageID int `json:"message_id"`
@@ -77,6 +81,9 @@ func (s *Service) Notify(ctx context.Context, source string, r Request) (res Res
 // o crea el tema y, si Telegram dice "thread not found", lo recrea y reintenta
 // una vez. Lo usan Notify y las preguntas.
 func (s *Service) Send(ctx context.Context, topic string, params telegram.SendParams) (msgID, threadID int, err error) {
+	if s.chatID == "" {
+		return 0, 0, ErrNotConfigured
+	}
 	params.ChatID = s.chatID
 	if isGeneral(topic) {
 		params.MessageThreadID = 0

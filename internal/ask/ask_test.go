@@ -60,15 +60,15 @@ func ptr[T any](v T) *T { return &v }
 
 func click(q *store.Question, from int64, data string) telegram.Update {
 	return telegram.Update{CallbackQuery: &telegram.CallbackQuery{
-		ID: "cb1", From: telegram.User{ID: from, FirstName: "Ernesto"}, Data: data,
+		ID: "cb1", From: telegram.User{ID: from, FirstName: "Ana"}, Data: data,
 		Message: &telegram.Message{MessageID: q.MessageID, Chat: &telegram.Chat{ID: -1001}},
 	}}
 }
 
 func reply(to int, from int64, text string) telegram.Update {
 	return telegram.Update{Message: &telegram.Message{
-		MessageID: 999, Text: text, From: &telegram.User{ID: from, FirstName: "Ernesto"},
-		Chat:           &telegram.Chat{ID: -1001, Title: "SyNeto Lab", Type: "supergroup"},
+		MessageID: 999, Text: text, From: &telegram.User{ID: from, FirstName: "Ana"},
+		Chat:           &telegram.Chat{ID: -1001, Title: "Mi Lab", Type: "supergroup"},
 		ReplyToMessage: &telegram.Message{MessageID: to},
 	}}
 }
@@ -373,7 +373,7 @@ func TestPollerOnDemandAndOffset(t *testing.T) {
 
 	q, _ := e.asks.Ask(ctx, "test", ask.Request{Question: "¿?", Options: []string{"Sí", "No"}})
 	e.f.PushUpdate(map[string]any{"callback_query": map[string]any{
-		"id": "cb", "data": "q:" + q.ID + ":0", "from": map[string]any{"id": me, "first_name": "Ernesto"},
+		"id": "cb", "data": "q:" + q.ID + ":0", "from": map[string]any{"id": me, "first_name": "Ana"},
 		"message": map[string]any{"message_id": q.MessageID, "chat": map[string]any{"id": -1001}},
 	}})
 

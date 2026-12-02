@@ -194,6 +194,9 @@ func humanTTL(d time.Duration) string {
 
 // Ask publica la pregunta y regresa su estado inicial (pending).
 func (s *Service) Ask(ctx context.Context, source string, r Request) (*store.Question, error) {
+	if s.sender.ChatID() == "" {
+		return nil, notify.ErrNotConfigured
+	}
 	if len(s.cfg.Allowed) == 0 {
 		return nil, fmt.Errorf("%w: nadie puede responder; configura TELEGRAM_ALLOWED_USER_IDS", ErrInvalid)
 	}

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Sincroniza el repo a ~/services/agent-notify en el box y (re)levanta el servicio.
-# Nunca copia .env: ese archivo vive solo en el box y lo crea el usuario.
-#   ./scripts/deploy.sh [host]
+# Sincroniza el repo a ~/services/agent-notify en un host con Docker (vía SSH) y
+# (re)levanta el servicio. Nunca copia .env: ese archivo vive solo en el host.
+#   ./scripts/deploy.sh <host-ssh>        (o DEPLOY_HOST=<host-ssh> ./scripts/deploy.sh)
 set -euo pipefail
-host="${1:-agents-box}"
+host="${1:-${DEPLOY_HOST:-}}"
+[[ -n "$host" ]] || { echo "uso: $0 <host-ssh>  (o define DEPLOY_HOST)" >&2; exit 2; }
 dest="services/agent-notify"
 cd "$(dirname "$0")/.."
 version=$(git describe --always --dirty 2>/dev/null || echo dev)

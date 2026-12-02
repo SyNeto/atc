@@ -72,6 +72,9 @@ func serve(cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+	if cfg.ChatID == "" {
+		log.Warn("modo configuración: falta TELEGRAM_CHAT_ID; los envíos responden 503. Corre 'agent-notify whoami' para obtenerlo")
+	}
 	if len(cfg.AllowedUserIDs) == 0 {
 		log.Warn("TELEGRAM_ALLOWED_USER_IDS vacío: nadie puede responder preguntas (usa whoami para obtener ids)")
 	}
@@ -136,7 +139,7 @@ func whoami(cfg config.Config) error {
 			listen = n
 		}
 	}
-	fmt.Printf("Escuchando %d s: manda ahora /start@syneto_lab_bot en el grupo…\n", listen)
+	fmt.Printf("Escuchando %d s: manda ahora /start@<usuario_de_tu_bot> en el grupo…\n", listen)
 	req, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/admin/seen?listen=%d", cfg.Port, listen), nil)
 	req.Header.Set("Authorization", "Bearer "+cfg.APIToken)
 	resp, err := (&http.Client{Timeout: time.Duration(listen+15) * time.Second}).Do(req)

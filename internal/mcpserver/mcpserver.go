@@ -15,7 +15,7 @@ import (
 	"agent-notify/internal/store"
 )
 
-const notifyDescription = `Envía una notificación por Telegram al usuario (grupo "SyNeto Lab").
+const notifyDescription = `Envía una notificación por Telegram al usuario (al grupo configurado).
 
 Úsala SOLO en estos casos:
 - Terminaste una tarea larga que el usuario pidió (status "success", o "error" si falló).

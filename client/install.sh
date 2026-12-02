@@ -3,7 +3,7 @@
 #   ./client/install.sh [NOTIFY_URL]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-url="${1:-http://bazzite.local:8787}"
+url="${1:-http://localhost:8787}"
 conf_dir="${XDG_CONFIG_HOME:-$HOME/.config}/agent-notify"
 
 mkdir -p "$HOME/.local/bin" "$conf_dir"

@@ -79,8 +79,7 @@ id=$(jq -r .id <<<"$resp")
 expires=$(jq -r .expires_at <<<"$resp")
 echo "tg-ask: pregunta $id enviada; esperando respuesta (expira $expires)…" >&2
 
-cancelled=false
-trap 'cancelled=true; api DELETE "/questions/$id" "" 5 >/dev/null; echo "tg-ask: cancelada" >&2; exit 2' INT TERM
+trap 'api DELETE "/questions/$id" "" 5 >/dev/null; echo "tg-ask: cancelada" >&2; exit 2' INT TERM
 
 # Espera en ciclos de 50 s. Si el servicio se cae a la mitad, reintenta hasta la expiración (+2 min).
 deadline=$(( $(date +%s) + ${ttl:-0} ))

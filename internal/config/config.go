@@ -92,10 +92,11 @@ func (c Config) ValidateServe() error {
 	if c.BotToken == "" {
 		errs = append(errs, errors.New("falta TELEGRAM_BOT_TOKEN"))
 	}
-	if c.ChatID == "" {
-		errs = append(errs, errors.New("falta TELEGRAM_CHAT_ID (obténlo con el subcomando whoami)"))
-	} else if _, err := strconv.ParseInt(c.ChatID, 10, 64); err != nil {
-		errs = append(errs, errors.New("TELEGRAM_CHAT_ID debe ser numérico (ej. -100…)"))
+	// Sin TELEGRAM_CHAT_ID el servicio arranca en modo configuración (solo whoami).
+	if c.ChatID != "" {
+		if _, err := strconv.ParseInt(c.ChatID, 10, 64); err != nil {
+			errs = append(errs, errors.New("TELEGRAM_CHAT_ID debe ser numérico (ej. -100…)"))
+		}
 	}
 	if c.APIToken == "" {
 		errs = append(errs, errors.New("falta NOTIFY_API_TOKEN (genera uno con: openssl rand -hex 32)"))
