@@ -44,7 +44,7 @@ Todo el tráfico sale hacia `api.telegram.org`: no hay webhook, ni puertos abier
 
 ## Arranque rápido
 
-Necesitas un host con Docker y Docker Compose, y una cuenta de Telegram. El host puede ser tu propia máquina o un servidor de tu red.
+Necesitas un host con Docker y Docker Compose, y una cuenta de Telegram. El host puede ser tu propia máquina o un servidor de tu red. (¿Sin Docker? Hay binarios estáticos en cada [release](https://github.com/SyNeto/atc/releases) y una unidad de systemd de ejemplo en [docs/deploy.md](docs/deploy.md#sin-docker-binarios).)
 
 **1. Crea el bot y el grupo.** Los detalles están en [docs/telegram-setup.md](docs/telegram-setup.md).
 - Habla con [@BotFather](https://t.me/BotFather), usa `/newbot` y guarda el token.
@@ -53,7 +53,7 @@ Necesitas un host con Docker y Docker Compose, y una cuenta de Telegram. El host
 **2. Configura y levanta el servicio** en el host:
 
 ```bash
-git clone https://github.com/synetoxz/atc.git && cd atc
+git clone https://github.com/SyNeto/atc.git && cd atc
 cp .env.example .env && chmod 600 .env
 # en .env pon TELEGRAM_BOT_TOKEN y ATC_API_TOKEN (genéralo con: openssl rand -hex 32)
 docker compose up -d --build

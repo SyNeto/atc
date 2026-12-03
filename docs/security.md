@@ -37,4 +37,4 @@
 
 ## Reportar un problema
 
-Abre un issue **sin** detalles explotables, o contacta al autor por GitHub ([@synetoxz](https://github.com/synetoxz)) para coordinar.
+Abre un issue **sin** detalles explotables, o contacta al autor por GitHub ([@SyNeto](https://github.com/SyNeto)) para coordinar.

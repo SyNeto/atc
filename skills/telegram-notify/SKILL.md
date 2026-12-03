@@ -5,7 +5,7 @@ description: Avisarle al usuario por Telegram (vía el servicio ATC de tu red lo
 
 # Notificar por Telegram (ATC)
 
-El servicio **ATC** (antes agent-notify; [github.com/synetoxz/atc](https://github.com/synetoxz/atc)) corre en tu red local y reenvía al grupo de Telegram del usuario. La URL y el token están en `~/.config/atc/env` (instalado con `client/install.sh`; si solo existe el archivo viejo `~/.config/agent-notify/env`, también se lee).
+El servicio **ATC** (antes agent-notify; [github.com/SyNeto/atc](https://github.com/SyNeto/atc)) corre en tu red local y reenvía al grupo de Telegram del usuario. La URL y el token están en `~/.config/atc/env` (instalado con `client/install.sh`; si solo existe el archivo viejo `~/.config/agent-notify/env`, también se lee).
 
 ## Cuándo
 

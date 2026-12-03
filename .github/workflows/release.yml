@@ -1,0 +1,53 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: vet + test (rápido, sin -race)
+        run: go vet ./... && go test -count=1 ./...
+
+      # Mismas banderas que la etapa build del Dockerfile (CGO_ENABLED=0,
+      # -trimpath, "-s -w -X main.version=..."): el binario del tarball es el
+      # mismo que lleva la imagen distroless. Los tarballs se llaman sin
+      # versión (atc-linux-amd64.tar.gz) para que la URL
+      # .../releases/latest/download/<nombre> sea estable entre releases.
+      - name: compilar binarios estáticos
+        run: |
+          targets="linux/amd64 linux/arm64 darwin/amd64 darwin/arm64"
+          mkdir -p dist
+          for target in $targets; do
+            os=${target%/*}
+            arch=${target#*/}
+            pkg="atc-${os}-${arch}"
+            echo "=== ${pkg} ==="
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch \
+              go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" \
+              -o "dist/${pkg}/atc" ./cmd/atc
+            cp README.md LICENSE "dist/${pkg}/"
+            tar -czf "dist/${pkg}.tar.gz" -C dist "${pkg}"
+          done
+          (cd dist && sha256sum ./*.tar.gz > checksums.txt)
+
+      - name: publicar el release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "atc ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            dist/*.tar.gz dist/checksums.txt

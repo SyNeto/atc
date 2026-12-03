@@ -27,7 +27,7 @@ Antes de proponer un cambio:
 3. `go test -race ./...` pasa.
 4. `shellcheck` está limpio si tocaste los scripts de `client/` o `scripts/`.
 
-La CI (`.github/workflows/test.yml`) corre lo mismo.
+La CI (`.github/workflows/test.yml`) corre lo mismo. Un tag `v*` dispara además `.github/workflows/release.yml`, que compila binarios estáticos (linux/darwin, amd64/arm64) con las banderas del Dockerfile y publica el release. Si agregas una plataforma, ajusta la lista de targets ahí y en `docs/deploy.md`.
 
 ## Reglas del código
 

@@ -2,14 +2,14 @@
 
 ## Requisitos
 
-- Un host Linux (o macOS) con **Docker** y **Docker Compose v2**. No necesitas Go: la imagen se compila en Docker.
+- Un host Linux (o macOS) con **Docker** y **Docker Compose v2**. No necesitas Go: la imagen se compila en Docker. Si el host no tiene Docker (o no lo quieres), hay binarios estáticos en cada release: ver [Sin Docker (binarios)](#sin-docker-binarios).
 - Que el host pueda salir a `api.telegram.org:443`.
 - Que tus agentes puedan llegar al host por la red local, en el puerto 8787 por defecto.
 
 ## Instalación
 
 ```bash
-git clone https://github.com/synetoxz/atc.git ~/services/atc
+git clone https://github.com/SyNeto/atc.git ~/services/atc
 cd ~/services/atc
 cp .env.example .env && chmod 600 .env     # llena el token del bot y ATC_API_TOKEN
 docker compose up -d --build
@@ -27,6 +27,60 @@ Después sigue [telegram-setup.md](telegram-setup.md) para obtener `TELEGRAM_CHA
 ```
 
 La primera vez se detiene y te pide crear el `.env`.
+
+### Sin Docker (binarios)
+
+Cada tag `v*` dispara un workflow que publica en la [página de releases](https://github.com/SyNeto/atc/releases) binarios estáticos para `linux` y `darwin` (amd64 y arm64), compilados con las mismas banderas que la imagen (`CGO_ENABLED=0`, `-trimpath`, `-ldflags "-s -w"`): es el mismo binario que lleva el contenedor distroless. Lo único que pierdes sin Docker es la logística que resuelve `compose.yaml` (reinicio automático, filesystem de solo lectura, healthcheck y volumen); una unidad de systemd con hardening la cubre:
+
+```bash
+sudo useradd --system --home-dir /var/lib/atc --shell /usr/sbin/nologin atc
+sudo install -d -o atc -g atc /var/lib/atc /etc/atc
+
+# binario de la última release (amd64; usa atc-linux-arm64 en ARM)
+curl -fsSL -o /tmp/atc.tar.gz \
+  https://github.com/SyNeto/atc/releases/latest/download/atc-linux-amd64.tar.gz
+# compara el SHA-256 con releases/latest/download/checksums.txt
+sudo tar -xzf /tmp/atc.tar.gz -C /usr/local/bin --strip-components=1 atc-linux-amd64/atc
+```
+
+El archivo de entorno es el equivalente del `.env` del compose: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_ALLOWED_USER_IDS`, `ATC_API_TOKEN` y `DATA_DIR=/var/lib/atc`. Vive en `/etc/atc/atc.env` y **solo se crea a mano, no se versiona ni se descarga**.
+
+```ini
+# /etc/systemd/system/atc.service
+[Unit]
+Description=atc (Agent Traffic Control)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=atc
+EnvironmentFile=/etc/atc/atc.env
+ExecStart=/usr/local/bin/atc serve
+Restart=on-failure
+RestartSec=5
+
+# Equivalente del hardening del contenedor: read_only + cap_drop ALL
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectSystemState=full
+ReadWritePaths=/var/lib/atc
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo chmod 600 /etc/atc/atc.env        # contiene el token del bot
+sudo systemctl daemon-reload
+sudo systemctl enable --now atc
+curl -s http://localhost:8787/healthz   # o /usr/local/bin/atc healthcheck
+```
+
+Las migraciones de estado son las mismas: la base en `$DATA_DIR` es compatible con la del contenedor, así que puedes pasar de una instalación con Docker a una sin Docker (y viceversa) apuntando `DATA_DIR`/el volumen al mismo SQLite. En macOS no hay systemd: los binarios darwin sirven para pruebas y desarrollo, y para algo permanente usa Docker o un `LaunchAgent` propio.
 
 ## Lo que hace el contenedor
 
