@@ -2,7 +2,7 @@
 
 **Notificaciones y decisiones por Telegram para tus agentes de código.**
 
-ATC (*Agent Traffic Control*) es un servicio pequeño en Go que corre en Docker dentro de tu red local. La metáfora: tus agentes son vuelos que reportan su estado y piden autorización; tu equipo humano es la torre de control que decide. Antes se llamaba `agent-notify`; el renombrado mantiene compatibilidad (ver [Configuración](#configuración)).
+ATC (*Agent Traffic Control*) es un servicio pequeño en Go que corre dentro de tu red local, en Docker o como binario estático. La metáfora: tus agentes son vuelos que reportan su estado y piden autorización; tu equipo humano es la torre de control que decide. Antes se llamaba `agent-notify`; el renombrado mantiene compatibilidad (ver [Configuración](#configuración)).
 
 Tus agentes (Claude Code, opencode, Kiro, scripts…) lo usan para:
 
@@ -28,18 +28,35 @@ Todo el tráfico sale hacia `api.telegram.org`: no hay webhook, ni puertos abier
 - **Backoffice web (`/ui`):** login con código de un solo uso que llega por Telegram y sesiones por cookie (ver [docs/backoffice.md](docs/backoffice.md)).
 - **Tráfico bajo control:** solo consulta a Telegram mientras hay preguntas abiertas (configurable).
 - **Imagen mínima:** distroless, sin root, filesystem de solo lectura, unos 20 MB y estado en SQLite.
+- **También sin Docker:** cada [release](https://github.com/SyNeto/atc/releases) publica binarios estáticos (linux/darwin, amd64/arm64) con una unidad de systemd de ejemplo en [docs/deploy.md](docs/deploy.md#sin-docker-binarios).
 - **El token nunca se filtra:** no aparece en logs, errores, la imagen ni el repo (hay tests que lo verifican).
 
 ## Cómo funciona
 
-```
- agentes en tu red                      host con Docker                       Telegram
-┌──────────────────┐  HTTP + Bearer   ┌──────────────────────────┐  HTTPS   ┌─────────────┐
-│ tg-notify/tg-ask │ ───────────────▶ │ atc :8787                │ ───────▶ │ Bot API     │
-│ MCP (Claude Code,│ ◀─────────────── │  /notify  /questions /mcp│ ◀─────── │ (long poll) │
-│ opencode, Kiro)  │   respuesta      │  SQLite en un volumen    │          └──────┬──────┘
-└──────────────────┘                  └──────────────────────────┘                 │
-                                                                          tú, en el grupo
+```mermaid
+flowchart LR
+    subgraph red["agentes en tu red"]
+        cli["CLIs<br/>tg-notify · tg-ask"]
+        mcp["MCP<br/>Claude Code · opencode · Kiro"]
+    end
+
+    subgraph host["host con atc"]
+        atc["atc :8787<br/>/notify · /questions · /mcp"]
+        db[("SQLite<br/>en un volumen")]
+        ui["backoffice<br/>/ui"]
+    end
+
+    subgraph tg["Telegram"]
+        api["Bot API<br/>(long polling)"]
+        tu["tú, en el grupo"]
+    end
+
+    cli -- "HTTP + Bearer" --> atc
+    mcp -- "HTTP + Bearer" --> atc
+    atc <--> db
+    atc <--> ui
+    atc -- "HTTPS" --> api
+    api <--> tu
 ```
 
 ## Arranque rápido
