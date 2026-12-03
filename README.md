@@ -59,35 +59,48 @@ flowchart LR
     api <--> tu
 ```
 
-## Arranque rápido
+## Instalación
 
-Necesitas un host con Docker y Docker Compose, y una cuenta de Telegram. El host puede ser tu propia máquina o un servidor de tu red. (¿Sin Docker? Hay binarios estáticos en cada [release](https://github.com/SyNeto/atc/releases) y una unidad de systemd de ejemplo en [docs/deploy.md](docs/deploy.md#sin-docker-binarios).)
+Necesitas una cuenta de Telegram y un host en tu red (puede ser tu propia máquina o un servidor). Hay dos caminos según lo que tenga el host; la guía completa —requisitos, red y firewall, actualización, respaldo, rollback y diagnóstico— está en [docs/deploy.md](docs/deploy.md).
 
-**1. Crea el bot y el grupo.** Los detalles están en [docs/telegram-setup.md](docs/telegram-setup.md).
-- Habla con [@BotFather](https://t.me/BotFather), usa `/newbot` y guarda el token.
-- Crea un grupo, actívale **Topics** y agrega al bot como administrador con el permiso *Manage topics*.
-
-**2. Configura y levanta el servicio** en el host:
+**Con Docker** (recomendado para un servicio que corre siempre; host con Docker y Docker Compose v2):
 
 ```bash
-git clone https://github.com/SyNeto/atc.git && cd atc
+git clone https://github.com/SyNeto/atc.git ~/services/atc && cd ~/services/atc
 cp .env.example .env && chmod 600 .env
 # en .env pon TELEGRAM_BOT_TOKEN y ATC_API_TOKEN (genéralo con: openssl rand -hex 32)
 docker compose up -d --build
 ```
 
-Mientras falte `TELEGRAM_CHAT_ID`, el servicio arranca en **modo configuración**: los envíos responden 503, pero `whoami` funciona.
-
-**3. Obtén los ids.** Necesitas el del chat y el tuyo, que es el usuario que podrá responder:
+**Con el binario** (sin Docker; linux/darwin, amd64/arm64; compara el SHA-256 con [checksums.txt](https://github.com/SyNeto/atc/releases/latest/download/checksums.txt)):
 
 ```bash
-docker compose exec atc /atc whoami 60
+curl -fsSL -o /tmp/atc.tar.gz \
+  https://github.com/SyNeto/atc/releases/latest/download/atc-linux-amd64.tar.gz
+sudo tar -xzf /tmp/atc.tar.gz -C /usr/local/bin --strip-components=1 atc-linux-amd64/atc
+sudo install -d -o root -m 700 /etc/atc && sudo install -d /var/lib/atc
+$EDITOR /etc/atc/atc.env          # TELEGRAM_BOT_TOKEN, ATC_API_TOKEN y DATA_DIR=/var/lib/atc
+sudo systemctl enable --now atc   # unidad de systemd con hardening: docs/deploy.md#sin-docker-binarios
+```
+
+Mientras falte `TELEGRAM_CHAT_ID`, el servicio arranca en **modo configuración**: los envíos responden 503, pero `whoami` funciona.
+
+## Primer arranque
+
+**1. Crea el bot y el grupo.** Los detalles están en [docs/telegram-setup.md](docs/telegram-setup.md).
+- Habla con [@BotFather](https://t.me/BotFather), usa `/newbot` y guarda el token.
+- Crea un grupo, actívale **Topics** y agrega al bot como administrador con el permiso *Manage topics*.
+
+**2. Obtén los ids.** Necesitas el del chat y el tuyo, que es el usuario que podrá responder:
+
+```bash
+docker compose exec atc /atc whoami 60        # con binario: set -a; . /etc/atc/atc.env; set +a; atc whoami 60
 # Durante esos 60 s manda en el grupo: /start@<usuario_de_tu_bot>
 ```
 
-Copia el `CHAT_ID` (empieza con `-100`) a `TELEGRAM_CHAT_ID`, y tu `USER_ID` a `TELEGRAM_ALLOWED_USER_IDS`. Después aplica los cambios con `docker compose up -d`.
+Copia el `CHAT_ID` (empieza con `-100`) a `TELEGRAM_CHAT_ID`, y tu `USER_ID` a `TELEGRAM_ALLOWED_USER_IDS`. Después aplica los cambios: con Docker, `docker compose up -d`; con binario, reinicia el servicio (`systemctl restart atc`).
 
-**4. Prueba:**
+**3. Prueba:**
 
 ```bash
 curl -s -H "Authorization: Bearer $ATC_API_TOKEN" \
@@ -95,7 +108,7 @@ curl -s -H "Authorization: Bearer $ATC_API_TOKEN" \
 # {"message_id":42,"ok":true}
 ```
 
-**5. Conecta tus agentes.** Hazlo en cada máquina donde corren:
+**4. Conecta tus agentes.** Hazlo en cada máquina donde corren:
 
 ```bash
 ./client/install.sh http://<host>:8787      # instala tg-notify, tg-ask, alias atc-notify/atc-ask y el hook de Claude Code
