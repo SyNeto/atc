@@ -30,6 +30,8 @@ TG_LAST_ERROR=""
 # ok != true (el mensaje de error va por stderr y queda en TG_LAST_ERROR);
 # en éxito imprime el "result" de la respuesta por stdout.
 # El token nunca aparece en los errores: curl corre sin -S a propósito.
+# Con TG_QUIET=1 no imprime nada por stderr (para quien ya clasifica el
+# error con TG_LAST_ERROR, como el replay de cleanup.sh).
 tg_call() {
 	if [ $# -ne 3 ]; then
 		echo "tg_call: uso: tg_call <token> <método> <json_params>" >&2
@@ -41,21 +43,21 @@ tg_call() {
 	if ! raw="$(curl -s -H 'Content-Type: application/json' \
 		--data "$params" "$base/bot$token/$method" -w "$nl%{http_code}")"; then
 		TG_LAST_ERROR="fallo de red (sin respuesta HTTP)"
-		echo "tg_call $method: $TG_LAST_ERROR" >&2
+		[ "${TG_QUIET:-0}" = 1 ] || echo "tg_call $method: $TG_LAST_ERROR" >&2
 		return 1
 	fi
 	http_code="${raw##*"$nl"}"
 	body="${raw%"$nl"*}"
 	if ! out="$(printf '%s' "$body" | _tg_parse "$method")"; then
 		TG_LAST_ERROR="fallo al interpretar la respuesta"
-		echo "tg_call $method: $TG_LAST_ERROR" >&2
+		[ "${TG_QUIET:-0}" = 1 ] || echo "tg_call $method: $TG_LAST_ERROR" >&2
 		return 1
 	fi
 	kind="${out%%$'\t'*}"
 	out="${out#*$'\t'}"
 	if [ "$kind" = "ERROR" ]; then
 		TG_LAST_ERROR="$out"
-		echo "tg_call $method: $out" >&2
+		[ "${TG_QUIET:-0}" = 1 ] || echo "tg_call $method: $out" >&2
 		return 1
 	fi
 	if [ "$http_code" != "200" ]; then

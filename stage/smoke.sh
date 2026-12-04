@@ -125,5 +125,27 @@ C=$(code -X POST "$BASE/mcp" -H "Authorization: Bearer equivocado" \
 	-d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}')
 if [ "$C" = 401 ]; then ok "MCP sin bearer → 401"; else bad "MCP esperaba 401, got $C"; fi
 
+# 8) Recuperación de thread borrado (con el mock: determinística, a diferencia
+#    de Telegram real, que puede seguir aceptando mensajes a un tema borrado).
+# TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID ya vienen del stage/.env cargado arriba.
+NT=$(curl -sf -X POST "$BASE/notify" -H "$AUTH" -H 'Content-Type: application/json' \
+	-d '{"message":"crea el topic para la prueba de recuperación","topic":"recup-mock"}')
+NT_T=$(num "$NT" thread_id)
+if [ -n "$NT_T" ] && [ "$NT_T" -gt 0 ] 2>/dev/null; then
+	ok "topic «recup-mock» creado (thread $NT_T)"
+	curl -sf -H 'Content-Type: application/json' "$MOCK/bot$TELEGRAM_BOT_TOKEN/deleteForumTopic" \
+		-d "{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$NT_T}" >/dev/null
+	NR=$(curl -sf -X POST "$BASE/notify" -H "$AUTH" -H 'Content-Type: application/json' \
+		-d '{"message":"tras borrar el topic, atc debe recrearlo","topic":"recup-mock"}')
+	NR_T=$(num "$NR" thread_id)
+	if [ -n "$NR_T" ] && [ "$NR_T" != "$NT_T" ]; then
+		ok "recuperación de thread borrado: $NT_T → $NR_T"
+	else
+		bad "recuperación de thread borrado: thread $NR_T"
+	fi
+else
+	bad "notify al topic «recup-mock»: $NT"
+fi
+
 echo "== resultado: $pass ✔ / $fail ✘ =="
 [ "$fail" -eq 0 ]

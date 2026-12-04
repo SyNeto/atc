@@ -25,7 +25,7 @@ echo "== cleanup: chat $TELEGRAM_CHAT_ID (Bot API: $TG_API_BASE) =="
 mapfile -t topics < <(ledger_topics)
 for ((i = ${#topics[@]} - 1; i >= 0; i--)); do
 	IFS=$'\t' read -r topic_name topic_id <<<"${topics[$i]}"
-	if tg_call "$GOV_BOT_TOKEN" deleteForumTopic \
+	if TG_QUIET=1 tg_call "$GOV_BOT_TOKEN" deleteForumTopic \
 		"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$topic_id}"; then
 		echo "  topic borrado: $topic_name ($topic_id)"
 	elif ya_no_existe; then
@@ -39,7 +39,7 @@ done
 mapfile -t msgs < <(ledger_messages)
 for ((i = ${#msgs[@]} - 1; i >= 0; i--)); do
 	IFS=$'\t' read -r chat_id msg_id <<<"${msgs[$i]}"
-	if tg_call "$GOV_BOT_TOKEN" deleteMessage \
+	if TG_QUIET=1 tg_call "$GOV_BOT_TOKEN" deleteMessage \
 		"{\"chat_id\":\"$chat_id\",\"message_id\":$msg_id}"; then
 		echo "  mensaje borrado: $chat_id/$msg_id"
 	elif ya_no_existe; then

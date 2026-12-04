@@ -86,18 +86,25 @@ que el stage crea se registra y el cleanup es un replay inverso).
 
 cd ~/work/atc-stage/stage
 ./up.sh --real          # valida ambos bots con getMe y levanta solo atc
-./real/prepare.sh       # replay de ledger → crea tema stage-<ts> → idempotente
-./real/smoke-real.sh    # E2E interactivo (tú aprietas botones/replies)
+./real/prepare.sh       # asegura UN topic de stage vivo; NO borra nada
+./real/smoke-real.sh    # E2E interactivo (botones/replies tuyos); al final
+                        # corre cleanup.sh solo (SKIP_CLEANUP=1 lo evita)
 ./real/cleanup.sh       # replay inverso → grupo limpio → ledger vacío
 ./reset.sh --real       # cleanup + down -v (el ledger sobrevive al reset)
 ```
 
 - `stage/real/lib.sh`: `tg_call` (respeta `TG_API_BASE` para testear contra
-  el mock) y helpers del ledger con `flock` y escritura atómica.
-- La recovery de tema borrado se prueba borrando el tema a mano (la API no
-  lo permite programáticamente sin conocer su id): `smoke-real.sh` te lo
-  pide y verifica que atc recrea el tema.
-- El modo **mock sigue siendo el default** y el smoke automático (13/13) es
+  el mock; `TG_QUIET=1` silencia stderr) y helpers del ledger con `flock` y
+  escritura atómica.
+- Filosofía de limpieza: `prepare` solo conserva/crea el topic del stage
+  (sondeo close→reopen, sin efectos netos); el ÚNICO purgador es
+  `cleanup.sh`, al final de la sesión — menos churn en el grupo.
+- La recovery de tema borrado se prueba determinísticamente contra el mock
+  (en `stage/smoke.sh`, check 8): la API real puede seguir aceptando
+  mensajes a un thread recién borrado, así que el check real es de mejor
+  esfuerzo (sonda acotada; si Telegram no rechaza, se declara inconclusivo
+  sin fallar).
+- El modo **mock sigue siendo el default** y el smoke automático (15/15) es
   la regresión de cada cambio; el modo real es validación manual pre-release.
 
 ## Flujo de trabajo de desarrollo

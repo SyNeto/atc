@@ -154,12 +154,10 @@ fi
 
 # ── 4) recuperación de tema borrado (la gracia de atc) ───────────────────
 #
-# POR QUÉ ESTE PASO ES MANUAL: la Bot API no permite listar topics ni leer
-# historial de un grupo, así que el script no puede ni descubrir si el topic
-# «recuperacion» existe ni borrarlo por su cuenta sin conocer el id. La
-# única vía determinística es que un humano lo borre a mano en Telegram y
-# confirme con un botón; el script solo verifica el efecto: el SEGUNDO
-# notify con el mismo topic debe regresar con un thread_id NUEVO (atc vio
+# La Bot API no permite listar topics, PERO atc regresa el thread_id de cada
+# notify: con ese id el gobernador puede borrar el tema por su cuenta, y el
+# paso queda 100% determinístico, sin intervención humana. El segundo notify
+# con el mismo topic debe regresar con un thread_id NUEVO (atc vio
 # "thread not found", recreó el tema y reenvió).
 echo
 echo "→ primer notify al topic «recuperacion»…"
@@ -167,34 +165,70 @@ n1="$(api -X POST "$BASE/notify" \
 	-d '{"message":"smoke: este mensaje crea el topic «recuperacion»","topic":"recuperacion","agent":"'"$AGENT"'"}')"
 n1_mid="$(json_get "$n1" message_id)"
 n1_thread="$(json_get "$n1" thread_id)"
-if [ -n "$n1_mid" ] && [ "$n1_mid" -gt 0 ] 2>/dev/null; then
+if [ -n "$n1_mid" ] && [ "$n1_mid" -gt 0 ] 2>/dev/null && [ -n "$n1_thread" ]; then
 	ok "primer notify al topic «recuperacion» (msg $n1_mid, thread $n1_thread)"
 	a_ledger "$n1_mid"
 else
 	bad "primer notify: $n1"
 fi
-q4="$(pregunta '{"question":"Borrá AHORA el topic «recuperacion» a mano en Telegram (menú del topic → Delete topic). Cuando esté borrado, aprieta este botón.","options":["Ya lo borré"],"agent":"'"$AGENT"'"}')"
-q4id="${q4%%$'\t'*}"
-a_ledger "${q4#*$'\t'}"
-echo "→ borrá el topic «recuperacion» en Telegram y confirmá con el botón (hasta 180 s)"
-ans4="$(espera_respuesta "$q4id" 180)"
-if contains "$ans4" '"status":"answered"'; then
-	echo "→ confirmado el borrado; mandando el segundo notify…"
-	n2="$(api -X POST "$BASE/notify" \
-		-d '{"message":"smoke: si ves esto, el topic «recuperacion» fue recreado","topic":"recuperacion","agent":"'"$AGENT"'"}')"
-	n2_mid="$(json_get "$n2" message_id)"
-	n2_thread="$(json_get "$n2" thread_id)"
-	if [ -n "$n2_mid" ] && [ "$n2_mid" -gt 0 ] 2>/dev/null && [ -n "$n2_thread" ] \
-		&& [ "$n2_thread" != "$n1_thread" ]; then
-		ok "atc recreó el topic: thread $n1_thread → $n2_thread (msg $n2_mid)"
-		a_ledger "$n2_mid"
-	elif [ -n "$n2_mid" ] && [ "$n2_mid" -gt 0 ] 2>/dev/null && [ "$n2_thread" = "$n1_thread" ]; then
-		bad "el thread_id no cambió ($n2_thread): ¿se borró de verdad el topic? el mensaje igual llegó (msg $n2_mid)"
-	else
-		bad "segundo notify: $n2"
-	fi
+
+echo "→ el gobernador borra el topic $n1_thread…"
+del_err=""
+if ! tg_call "$GOV_BOT_TOKEN" deleteForumTopic \
+		"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$n1_thread}" >/dev/null 2>&1; then
+	# 400 con id inválido = el tema ya no existía: igual de válido.
+	case "${TG_LAST_ERROR:-}" in
+	*"TOPIC_ID_INVALID"* | *"thread not found"* | *"topic not found"*) ;;
+	*) del_err="${TG_LAST_ERROR:-error desconocido}" ;;
+	esac
+fi
+if [ -n "$del_err" ]; then
+	bad "el gobernador no pudo borrar el topic: $del_err"
 else
-	bad "no se confirmó el borrado del topic (sin respuesta o expiró): $ans4"
+	ok "topic $n1_thread borrado por el gobernador"
+	# Telegram puede seguir aceptando mensajes a un tema recién borrado
+	# (comportamiento no determinístico observado en la API real): sondeamos
+	# hasta que el thread dé 400, con tope de ~30 s.
+	probe_ok=""
+	for _ in 1 2 3 4 5; do
+		sleep 3
+		if ! tg_call "$TELEGRAM_BOT_TOKEN" sendMessage \
+			"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$n1_thread,\"text\":\"sonda de borrado\"}" \
+			>/dev/null 2>&1; then
+			case "${TG_LAST_ERROR:-}" in
+			*"thread not found"* | *"TOPIC_ID_INVALID"*) probe_ok=1; break ;;
+			esac
+		fi
+	done
+	if [ -z "$probe_ok" ]; then
+		echo " ⚠ check de recuperación inconclusivo: Telegram sigue aceptando mensajes al"
+		echo "   thread borrado $n1_thread (la lógica de recreación está cubierta por el"
+		echo "   smoke del mock, donde el borrado sí es determinístico)"
+	else
+		n2="$(api -X POST "$BASE/notify" \
+			-d '{"message":"smoke: si ves esto, el topic «recuperacion» fue recreado","topic":"recuperacion","agent":"'"$AGENT"'"}')"
+		n2_mid="$(json_get "$n2" message_id)"
+		n2_thread="$(json_get "$n2" thread_id)"
+		if [ -n "$n2_mid" ] && [ "$n2_mid" -gt 0 ] 2>/dev/null && [ -n "$n2_thread" ] \
+			&& [ "$n2_thread" != "$n1_thread" ]; then
+			ok "atc recreó el topic: thread $n1_thread → $n2_thread (msg $n2_mid)"
+			a_ledger "$n2_mid"
+		elif [ -n "$n2_mid" ] && [ "$n2_mid" -gt 0 ] 2>/dev/null && [ "$n2_thread" = "$n1_thread" ]; then
+			bad "el thread_id no cambió ($n2_thread): el topic no se borró de verdad"
+		else
+			bad "segundo notify: $n2"
+		fi
+	fi
+fi
+
+# ── Limpieza final (todo lo creado se borra al terminar) ─────────────────
+if [ "$fail" -eq 0 ]; then
+	if [ "${SKIP_CLEANUP:-0}" = 1 ]; then
+		echo "== SKIP_CLEANUP=1: el grupo conserva lo creado; corre ./cleanup.sh a mano =="
+	else
+		echo "== limpiando lo creado (cleanup.sh)… =="
+		./cleanup.sh || echo " ⚠ cleanup falló: corre ./cleanup.sh a mano" >&2
+	fi
 fi
 
 # ── Reporte ──────────────────────────────────────────────────────────────
@@ -207,7 +241,7 @@ echo " - los mensajes del smoke entraron donde debían (General / topic «recupe
 echo " - el reply de texto libre se asoció a la pregunta correcta en la UI/API"
 echo " - el ack cerró la pregunta en la vista del agente (GET /questions ya no la lista como activa)"
 if [ "$fail" -eq 0 ]; then
-	echo "== smoke real-tg: OK (limpiá el grupo con stage/real/cleanup.sh) =="
+	echo "== smoke real-tg: OK =="
 else
 	echo "== smoke real-tg: con fallos; revisá arriba y los logs de atc antes de reintentar =="
 fi

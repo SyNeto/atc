@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# prepare.sh — deja el grupo de pruebas en estado base para una sesión del
-# modo real-tg. Idempotente: correrlo 2× seguidas termina con exactamente UN
-# topic vivo (el que crea la última corrida) y un ledger consistente.
+# prepare.sh — deja el grupo de pruebas listo para una sesión del modo
+# real-tg, con el mínimo ruido posible. Idempotente.
 #
-# Pasos:
+# Filosofía: TODO el borrado lo hace cleanup.sh al final de la sesión.
+# prepare solo se asegura de que exista UN topic de stage vivo:
 #   1. carga el env (stage/real/.env-real por defecto, o ENV_REAL=<ruta>)
-#   2. replay del ledger: borra los topics y mensajes registrados; los
-#      errores "ya no existe" se ignoran (idempotencia), el resto aborta
-#      con mensaje claro (la Bot API no permite listar nada: si un objeto
-#      no está en el ledger, es irrecuperable — por eso el ledger nunca se
-#      borra con reset, solo se vacía tras un cleanup exitoso)
-#   3. unpinAllChatMessages + registra unpinned_at en el ledger
-#   4. crea el topic "stage-<timestamp>" y lo registra en el ledger
-#   5. imprime el estado final
+#   2. revisa los topics del ledger: los que siguen vivos se conservan
+#      (sondeo con close→reopen, que no deja efectos); los muertos se
+#      quitan del ledger
+#   3. si no quedó ninguno vivo, crea "stage-<timestamp>" y lo registra
+#   4. imprime el estado final
+#
+# Los mensajes y topics creados por el smoke se purgan SOLO con cleanup.sh;
+# si una sesión quedó a medias, sus restos sobreviven hasta el próximo
+# cleanup (intencional: menos churn en el grupo).
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 # shellcheck disable=SC1091
@@ -26,60 +27,69 @@ if [ -z "${TELEGRAM_BOT_TOKEN:-}" ]; then
 	echo "aviso: TELEGRAM_BOT_TOKEN vacío: prepare funciona igual, smoke-real.sh no." >&2
 fi
 
-# Errores que significan "el objeto ya no existe": en un replay idempotente
-# se ignoran. (deleteForumTopic puede decir "thread/topic not found" según
-# versión de la API; deleteMessage dice "message to delete not found".)
-IGNORABLE='message to delete not found|thread not found|topic not found'
+# Errores que significan "el objeto ya no existe". (deleteForumTopic puede
+# decir "thread/topic not found" o TOPIC_ID_INVALID según el caso.)
+IGNORABLE='message to delete not found|thread not found|topic not found|TOPIC_ID_INVALID'
 ya_no_existe() { printf '%s' "$TG_LAST_ERROR" | grep -qiE "$IGNORABLE"; }
 
 echo "== prepare: chat $TELEGRAM_CHAT_ID (Bot API: $TG_API_BASE) =="
 
-# 2) replay del ledger: primero topics, después mensajes
+# 2) topics vivos del ledger: sondeo close→reopen (sin efectos netos)
+vivos=0
+limpio=""
 while IFS=$'\t' read -r topic_name topic_id; do
 	[ -n "$topic_id" ] || continue
-	if tg_call "$GOV_BOT_TOKEN" deleteForumTopic \
-		"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$topic_id}"; then
-		echo "  topic borrado: $topic_name ($topic_id)"
+	if tg_call "$GOV_BOT_TOKEN" closeForumTopic \
+		"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$topic_id}" >/dev/null 2>&1; then
+		# vive: lo reabrimos y lo conservamos
+		tg_call "$GOV_BOT_TOKEN" reopenForumTopic \
+			"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"message_thread_id\":$topic_id}" >/dev/null
+		vivos=$((vivos + 1))
+		limpio+="$topic_name"$'\t'"$topic_id"$'\n'
+		echo "  topic vivo, se conserva: $topic_name ($topic_id)"
 	elif ya_no_existe; then
-		echo "  topic ya no existía: $topic_name ($topic_id)"
+		echo "  topic muerto, fuera del ledger: $topic_name ($topic_id)"
 	else
-		echo "prepare: error borrando el topic $topic_name ($topic_id): $TG_LAST_ERROR" >&2
+		echo "prepare: error sondeando el topic $topic_name ($topic_id): $TG_LAST_ERROR" >&2
 		exit 1
 	fi
 done < <(ledger_topics)
+if [ -n "$limpio" ]; then
+	# reescribe el ledger con solo los topics vivos (mensajes y resto intactos);
+	# la lista pasa por argv porque el stdin es del heredoc
+	flock "$LEDGER_FILE.lock" python3 - "$LEDGER_FILE" "$limpio" << 'PYEOF'
+import json, os, sys, tempfile
+ruta, vivos = sys.argv[1], sys.argv[2]
+with open(ruta) as f:
+    led = json.load(f)
+led["topics"] = [{"name": n, "id": int(i)} for n, i in
+                 (l.split("\t") for l in vivos.splitlines() if l)]
+tmp = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(ruta) or ".", delete=False)
+json.dump(led, tmp)
+tmp.close()
+os.replace(tmp.name, ruta)
+PYEOF
+fi
 
-while IFS=$'\t' read -r chat_id msg_id; do
-	[ -n "$msg_id" ] || continue
-	if tg_call "$GOV_BOT_TOKEN" deleteMessage \
-		"{\"chat_id\":\"$chat_id\",\"message_id\":$msg_id}"; then
-		echo "  mensaje borrado: $chat_id/$msg_id"
-	elif ya_no_existe; then
-		echo "  mensaje ya no existía: $chat_id/$msg_id"
-	else
-		echo "prepare: error borrando el mensaje $chat_id/$msg_id: $TG_LAST_ERROR" >&2
+# 3) topic del stage solo si no quedó ninguno vivo
+if [ "$vivos" -eq 0 ]; then
+	stage_topic_name="stage-$(date +%Y-%m-%dT%H%M)"
+	topic_json="$(tg_call "$GOV_BOT_TOKEN" createForumTopic \
+		"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"name\":\"$stage_topic_name\"}")"
+	stage_topic_id="$(json_get "$topic_json" message_thread_id)"
+	if [ -z "$stage_topic_id" ]; then
+		echo "prepare: createForumTopic no devolvió message_thread_id: $topic_json" >&2
 		exit 1
 	fi
-done < <(ledger_messages)
-
-# 3) sin mensajes fijados (si el pin es del topic del stage anterior, con
-#    esto queda cubierto; unpinAllChatMessages del grupo entero es idempotente)
-tg_call "$GOV_BOT_TOKEN" unpinAllChatMessages "{\"chat_id\":\"$TELEGRAM_CHAT_ID\"}" >/dev/null
-ledger_set unpinned_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-# 4) topic del stage de esta sesión
-stage_topic_name="stage-$(date +%Y-%m-%dT%H%M)"
-topic_json="$(tg_call "$GOV_BOT_TOKEN" createForumTopic \
-	"{\"chat_id\":\"$TELEGRAM_CHAT_ID\",\"name\":\"$stage_topic_name\"}")"
-stage_topic_id="$(json_get "$topic_json" message_thread_id)"
-if [ -z "$stage_topic_id" ]; then
-	echo "prepare: createForumTopic no devolvió message_thread_id: $topic_json" >&2
-	exit 1
+	ledger_add_topic "$stage_topic_name" "$stage_topic_id"
+	echo "  topic nuevo creado: $stage_topic_name ($stage_topic_id)"
+else
+	stage_topic_name="$(ledger_topics | head -1 | cut -f1)"
+	stage_topic_id="$(ledger_topics | head -1 | cut -f2)"
 fi
-ledger_add_topic "$stage_topic_name" "$stage_topic_id"
 
-# 5) estado final
+# 4) estado final
 echo "== estado final =="
 echo " topic del stage: $stage_topic_name ($stage_topic_id)"
-echo " ledger: $(ledger_topics | wc -l) topics registrados, $(ledger_messages | wc -l) mensajes, unpinned_at=$(json_get "$(cat "$LEDGER_FILE")" unpinned_at)"
-echo " (los entries previos del ledger quedan aunque su objeto ya no exista;"
-echo "  cleanup los reprocesa sin problema)"
+echo " ledger: $(ledger_topics | wc -l) topics, $(ledger_messages | wc -l) mensajes registrados"
+echo " (el purgado de topics y mensajes es tarea de cleanup.sh, al final)"
