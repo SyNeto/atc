@@ -1,7 +1,9 @@
-# Stage de pruebas de atc: servicio completo contra un mock de la Bot API.
-# Nunca habla con Telegram real: TELEGRAM_API_BASE apunta a telegrammock y el
-# bot token es el del mock. Uso: stage/up.sh · stage/smoke.sh · stage/reset.sh.
-# Documentación: docs/stage.md.
+# Stage de pruebas de atc: servicio completo contra un mock de la Bot API
+# (modo mock, el default) o contra Telegram real con bots de prueba
+# (modo real: stage/up.sh --real, usa stage/real/.env-real).
+# Modo mock nunca toca Telegram: TELEGRAM_API_BASE apunta a telegrammock y el
+# bot token es el del mock (stage/env.example).
+# Uso: stage/up.sh · stage/smoke.sh · stage/reset.sh. Documentación: docs/stage.md.
 name: atc-stage
 
 services:
@@ -11,9 +13,14 @@ services:
       args:
         VERSION: stage-dev
     image: atc:stage
-    env_file: .env
+    # up.sh fija el archivo de variables: .env (mock, default) o
+    # real/.env-real (modo real, vía --env-file + ATC_STAGE_ENV_FILE).
+    env_file:
+      - ${ATC_STAGE_ENV_FILE:-.env}
     environment:
-      TELEGRAM_API_BASE: http://telegrammock:8089
+      # Base de la Bot API: ATC_STAGE_TG_BASE (del env del modo que sea)
+      # o el mock si no está definida (modo mock).
+      TELEGRAM_API_BASE: ${ATC_STAGE_TG_BASE:-http://telegrammock:8089}
     ports:
       # Igual que en producción: firewalld no filtra puertos publicados por
       # Docker; la protección es el bearer (de prueba) y que el router no
@@ -27,13 +34,17 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    depends_on:
-      - telegrammock
+    # Sin depends_on del mock: en modo real el perfil "mock" está inactivo y
+    # compose se quejaría de depender de un servicio no habilitado. atc
+    # reintenta la conexión a la Bot API, no necesita orden estricto.
     logging:
       driver: json-file
       options: { max-size: "5m", max-file: "2" }
 
   telegrammock:
+    # Solo existe en modo mock: up.sh activa el perfil; en modo real el atc
+    # habla con la Bot API real y el mock no se levanta.
+    profiles: ["mock"]
     build:
       context: ..
       dockerfile: stage/telegrammock.Dockerfile

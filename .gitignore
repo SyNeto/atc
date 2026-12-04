@@ -3,3 +3,7 @@
 !.env.example
 /bin/
 *.swp
+
+# Modo real del stage (stage/up.sh --real): secretos y estado de limpieza.
+stage/real/.env-real
+stage/real/ledger.json
