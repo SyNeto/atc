@@ -102,13 +102,21 @@ func TestBootstrapDefaultFillsChatLater(t *testing.T) {
 	if tm, _ := s.GetTeamBySlug("default"); tm.ChatID != "-1001234567890" {
 		t.Errorf("chat = %q", tm.ChatID)
 	}
-	// Un chat ya configurado no se sobrescribe desde el entorno.
+	// Un chat ya configurado no se sobrescribe desde el entorno, pero la
+	// divergencia se informa al operador.
 	r, err = s.BootstrapDefault("-1009999999999", nil, now)
 	if err != nil || r.ChatSet {
 		t.Fatalf("tercer arranque: %+v %v, no debe cambiar el chat", r, err)
 	}
+	if !r.ChatMismatch || r.ChatDB != "-1001234567890" {
+		t.Fatalf("divergencia no reportada: %+v", r)
+	}
 	if tm, _ := s.GetTeamBySlug("default"); tm.ChatID != "-1001234567890" {
 		t.Errorf("chat sobrescrito: %q", tm.ChatID)
+	}
+	// Mismo chat: sin divergencia.
+	if r, err = s.BootstrapDefault("-1001234567890", nil, now); err != nil || r.ChatMismatch {
+		t.Fatalf("falso positivo de divergencia: %+v %v", r, err)
 	}
 }
 

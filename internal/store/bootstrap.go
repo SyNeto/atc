@@ -29,6 +29,13 @@ type BootstrapResult struct {
 	AddedMembers int  // aprobadores agregados desde el entorno
 	Adopted      int  // preguntas sin equipo (versiones anteriores) asignadas a default
 	TopicsCopied int  // temas de la tabla anterior copiados al chat de default
+
+	// ChatMismatch avisa que TELEGRAM_CHAT_ID del entorno difiere del chat ya
+	// configurado en default. El bootstrap no cambia chats configurados (eso
+	// se hace con `atc team update default --chat …` o el backoffice), pero
+	// el operador debe enterarse: los envíos irán al chat de la base.
+	ChatMismatch bool
+	ChatDB       string // chat configurado en default, para el mensaje del operador
 }
 
 // BootstrapDefault crea o completa el equipo default. Todo va en una
@@ -76,6 +83,13 @@ func (s *Store) BootstrapDefault(chatID string, approvers map[int64]bool, now ti
 			return res, err
 		}
 		res.ChatSet = true
+	default:
+		if chatID != "" && curChat != chatID {
+			// Divergencia chat env vs base: se informa, no se cambia (diseño:
+			// un chat configurado solo se toca por CLI o backoffice).
+			res.ChatMismatch = true
+			res.ChatDB = curChat
+		}
 	}
 
 	// Las preguntas de versiones anteriores (sin equipo) pasan a default.

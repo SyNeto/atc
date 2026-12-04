@@ -90,6 +90,11 @@ func serve(cfg config.Config, log *slog.Logger) error {
 	// base existente (ver docs/deploy.md).
 	log.Info("bootstrap", "team", "default", "created", boot.Created, "chat_set", boot.ChatSet, "added_approvers", boot.AddedMembers, "adopted_questions", boot.Adopted, "topics_copied", boot.TopicsCopied)
 
+	if boot.ChatMismatch {
+		log.Warn("bootstrap: TELEGRAM_CHAT_ID del entorno difiere del chat configurado del equipo default; el env no cambia un chat ya configurado. Los envíos van al chat de la base; si el cambio es intencional, aplica 'atc team update default --chat <id>' o el backoffice",
+			"chat_entorno", cfg.ChatID, "chat_base", boot.ChatDB)
+	}
+
 	if cfg.ChatID == "" {
 		log.Warn("modo configuración: falta TELEGRAM_CHAT_ID; los envíos responden 503. Corre 'atc whoami' para obtenerlo")
 	}
