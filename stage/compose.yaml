@@ -1,0 +1,50 @@
+# Stage de pruebas de atc: servicio completo contra un mock de la Bot API.
+# Nunca habla con Telegram real: TELEGRAM_API_BASE apunta a telegrammock y el
+# bot token es el del mock. Uso: stage/up.sh · stage/smoke.sh · stage/reset.sh.
+# Documentación: docs/stage.md.
+name: atc-stage
+
+services:
+  atc:
+    build:
+      context: ..
+      args:
+        VERSION: stage-dev
+    image: atc:stage
+    env_file: .env
+    environment:
+      TELEGRAM_API_BASE: http://telegrammock:8089
+    ports:
+      # Igual que en producción: firewalld no filtra puertos publicados por
+      # Docker; la protección es el bearer (de prueba) y que el router no
+      # reenvíe este puerto.
+      - "0.0.0.0:${ATC_STAGE_PORT:-8877}:8787"
+    volumes:
+      - data:/data
+    # El stage no es un servicio de larga vida: si el host se reinicia, que
+    # quede abajo (up.sh lo levanta de nuevo).
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      - telegrammock
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+  telegrammock:
+    build:
+      context: ..
+      dockerfile: stage/telegrammock.Dockerfile
+    image: atc-telegrammock:stage
+    ports:
+      # La API de administración solo al host (smoke.sh la usa de local).
+      - "127.0.0.1:${MOCK_ADMIN_PORT:-8899}:8089"
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+
+volumes:
+  data:
+    name: atc_stage_data

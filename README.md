@@ -171,6 +171,7 @@ Todo se configura en el `.env` del host. La lista completa está en [.env.exampl
 | [docs/backoffice.md](docs/backoffice.md) | Backoffice web: login con código de un solo uso, sesiones y seguridad |
 | [docs/admin.md](docs/admin.md) | Administración: equipos, miembros, proyectos y llaves de agente |
 | [docs/deploy.md](docs/deploy.md) | Despliegue, red y firewall, actualización (incluida la migración desde agent-notify), respaldo, rollback y diagnóstico |
+| [docs/stage.md](docs/stage.md) | Stage de pruebas: servicio completo contra un mock de Telegram, smoke E2E y limpieza |
 | [docs/agents.md](docs/agents.md) | Integración con Claude Code (MCP, hooks, skill), opencode, Kiro y scripts |
 | [docs/api.md](docs/api.md) | Referencia de HTTP, MCP y CLIs |
 | [docs/architecture.md](docs/architecture.md) | Diseño interno y por qué se decidió así |

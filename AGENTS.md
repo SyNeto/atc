@@ -62,3 +62,4 @@ La CI (`.github/workflows/test.yml`) corre lo mismo. Un tag `v*` dispara además
 | Agregar una tool MCP | `internal/mcpserver/mcpserver.go` |
 | Agregar una variable de entorno | `internal/config/config.go`, `.env.example`, README (tabla de configuración). Si la renombras, mantén compatibilidad con el nombre viejo vía `envCompat` (ver `ATC_*` vs `NOTIFY_*`) |
 | Cambiar la CLI | `client/tg-notify`, `client/tg-ask` (bash 3.2 compatible: macOS) |
+| Probar el servicio completo sin Telegram real | `stage/` (mock standalone en `cmd/telegrammock`, ver `docs/stage.md`) |

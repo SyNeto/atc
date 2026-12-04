@@ -1,0 +1,73 @@
+# Stage de pruebas de ATC
+
+Un entorno **desechable** para probar el servicio completo (HTTP, MCP y el
+comportamiento hacia Telegram) sin tocar la instalación de producción ni
+mandar un solo mensaje real: `atc` corre contra un **mock standalone de la
+Bot API** (`cmd/telegrammock`) en lugar de `api.telegram.org`.
+
+```
+stage/up.sh        → conectar   (limpia si ya estaba arriba y reconstruye)
+stage/smoke.sh     → probar     (E2E automático: notify, ask, ack, MCP…)
+stage/reset.sh     → limpiar    (baja todo y borra el volumen de datos)
+```
+
+## Qué levanta
+
+| Servicio | Imagen | Puerto en el host | Para qué |
+|---|---|---|---|
+| `atc` | `atc:stage` (mismo Dockerfile) | `ATC_STAGE_PORT` (8877) | El servicio de verdad, tal como en producción |
+| `telegrammock` | `atc-telegrammock:stage` | `127.0.0.1:MOCK_ADMIN_PORT` (8899) | Mock de la Bot API + API admin |
+
+- **Aislado de producción:** proyecto compose `atc-stage`, imagen `atc:stage`,
+  volumen `atc_stage_data` y puerto 8877 — nada choca con el `atc` real (8787).
+- **Nunca toca Telegram:** `TELEGRAM_API_BASE=http://telegrammock:8089` y el
+  bot token es el del mock (`stage/env.example`). Solo `ATC_API_TOKEN` se
+  genera de verdad, para probar la autenticación.
+- **Cero secretos versionados:** `stage/.env` se genera en el primer `up.sh`
+  (a partir de `stage/env.example`) y está en `.gitignore`.
+
+## La API del mock (`/admin`)
+
+Solo escucha en el host del stage (`127.0.0.1`), para el smoke y pruebas
+manuales:
+
+| Ruta | Qué hace |
+|---|---|
+| `POST /admin/updates` | Inyecta un update (`callback_query` o `message`) y le asigna `update_id`: simula que un usuario respondió o apretó un botón |
+| `GET /admin/calls?method=X` | Lista las llamadas que recibió (con sus params), para verificar lo que atc mandó |
+| `POST /admin/reset` | Borra llamadas, updates y temas |
+| `GET /healthz` | Salud del mock |
+
+Ejemplo: responder la opción 0 de una pregunta (el `callback_data` es
+`q:<id>:<índice>`, y `t` es el botón de texto libre):
+
+```bash
+curl -s -X POST http://127.0.0.1:8899/admin/updates -H 'Content-Type: application/json' -d '{
+  "callback_query": {"id": "cb1",
+    "from": {"id": 123456789, "first_name": "Smoke"},
+    "data": "q:<id_pregunta>:0"}
+}'
+```
+
+## Qué cubre `stage/smoke.sh`
+
+1. `healthz` y autenticación (sin bearer → 401, bearer incorrecto → 401).
+2. `notify`: el mensaje llega al mock con el `chat_id` correcto.
+3. `ask` con botones: un clic de usuario **no autorizado** no responde; el
+   autorizado registra la opción y `get` la entrega con `answered_via`.
+4. `ack` de la respuesta.
+5. Respuesta libre: botón ✍️ + reply al mensaje → el texto llega.
+6. Cancelación de una pregunta pendiente.
+7. MCP: `initialize` con bearer válido ve las tools; con bearer incorrecto → 401.
+
+## Notas
+
+- El `atc` del stage tiene `restart: "no"`: no es un servicio de larga vida.
+- Los puertos van en `stage/.env` (`ATC_STAGE_PORT`, `MOCK_ADMIN_PORT`).
+- Si el smoke falla, mira los logs:
+  `docker compose -f stage/compose.yaml logs atc telegrammock`.
+- El volumen `atc_stage_data` sobrevive a reinicios del contenedor pero se
+  borra con `stage/reset.sh` — ahí muere cualquier estado de prueba.
+- Un perfil con **bot real de Telegram** (grupo de pruebas y respuestas desde
+  el celular) está planeado como fase siguiente; el modo mock sigue siendo el
+  default del stage.
