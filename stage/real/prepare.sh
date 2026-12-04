@@ -10,7 +10,7 @@
 #      con mensaje claro (la Bot API no permite listar nada: si un objeto
 #      no está en el ledger, es irrecuperable — por eso el ledger nunca se
 #      borra con reset, solo se vacía tras un cleanup exitoso)
-#   3. unpinAllMessages + registra unpinned_at en el ledger
+#   3. unpinAllChatMessages + registra unpinned_at en el ledger
 #   4. crea el topic "stage-<timestamp>" y lo registra en el ledger
 #   5. imprime el estado final
 set -euo pipefail
@@ -62,8 +62,8 @@ while IFS=$'\t' read -r chat_id msg_id; do
 done < <(ledger_messages)
 
 # 3) sin mensajes fijados (si el pin es del topic del stage anterior, con
-#    esto queda cubierto; unpinAllMessages del grupo entero es idempotente)
-tg_call "$GOV_BOT_TOKEN" unpinAllMessages "{\"chat_id\":\"$TELEGRAM_CHAT_ID\"}" >/dev/null
+#    esto queda cubierto; unpinAllChatMessages del grupo entero es idempotente)
+tg_call "$GOV_BOT_TOKEN" unpinAllChatMessages "{\"chat_id\":\"$TELEGRAM_CHAT_ID\"}" >/dev/null
 ledger_set unpinned_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # 4) topic del stage de esta sesión

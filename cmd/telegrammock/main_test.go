@@ -195,7 +195,7 @@ func TestGobernadorMetodos(t *testing.T) {
 	ok("closeForumTopic", map[string]any{"chat_id": chat, "message_thread_id": th})
 	ok("reopenForumTopic", map[string]any{"chat_id": chat, "message_thread_id": th})
 	ok("pinChatMessage", map[string]any{"chat_id": chat, "message_id": 101.0})
-	ok("unpinAllMessages", map[string]any{"chat_id": chat})
+	ok("unpinAllChatMessages", map[string]any{"chat_id": chat})
 	ok("deleteForumTopic", map[string]any{"chat_id": chat, "message_thread_id": th})
 
 	// Borrado el tema, sendMessage sobre el thread da el error de la API real.

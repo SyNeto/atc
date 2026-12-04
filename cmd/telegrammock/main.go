@@ -16,7 +16,7 @@
 // getUpdates, editMessageText, answerCallbackQuery), sirve los métodos del
 // bot gobernador con los mismos shapes que la API real, para que las
 // pruebas de limpieza (stage/real) sean herméticas: deleteForumTopic,
-// closeForumTopic, reopenForumTopic, unpinAllMessages, pinChatMessage.
+// closeForumTopic, reopenForumTopic, unpinAllChatMessages, pinChatMessage.
 //
 // Variables: MOCK_ADDR (default ":8089") y MOCK_TOKEN (default el mismo que
 // internal/telegram/telegramtest).
@@ -117,7 +117,7 @@ func (m *mock) bot(w http.ResponseWriter, r *http.Request) {
 		m.closeForumTopic(w, params)
 	case "reopenForumTopic":
 		m.reopenForumTopic(w, params)
-	case "unpinAllMessages", "pinChatMessage":
+	case "unpinAllChatMessages", "pinChatMessage":
 		writeOK(w, true)
 	case "getUpdates":
 		m.getUpdates(w, r, params)

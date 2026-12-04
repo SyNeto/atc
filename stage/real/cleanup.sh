@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # cleanup.sh — limpieza del grupo de pruebas al cerrar una sesión real-tg:
 # replay INVERSO del ledger (borra los topics y mensajes registrados, el
-# último creado primero), unpinAllMessages y ledger vacío al final.
+# último creado primero), unpinAllChatMessages y ledger vacío al final.
 # Idempotente: la segunda corrida no encuentra nada → exit 0.
 #
 # El ledger nunca se borra con reset: solo se vacía acá, tras un cleanup
@@ -50,7 +50,7 @@ for ((i = ${#msgs[@]} - 1; i >= 0; i--)); do
 	fi
 done
 
-tg_call "$GOV_BOT_TOKEN" unpinAllMessages "{\"chat_id\":\"$TELEGRAM_CHAT_ID\"}" >/dev/null
+tg_call "$GOV_BOT_TOKEN" unpinAllChatMessages "{\"chat_id\":\"$TELEGRAM_CHAT_ID\"}" >/dev/null
 
 ledger_clear
 echo "== listo: grupo limpio y ledger vacío =="
