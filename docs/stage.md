@@ -68,9 +68,37 @@ curl -s -X POST http://127.0.0.1:8899/admin/updates -H 'Content-Type: applicatio
   `docker compose -f stage/compose.yaml logs atc telegrammock`.
 - El volumen `atc_stage_data` sobrevive a reinicios del contenedor pero se
   borra con `stage/reset.sh` — ahí muere cualquier estado de prueba.
-- Un perfil con **bot real de Telegram** (grupo de pruebas y respuestas desde
-  el celular) está planeado como fase siguiente; el modo mock sigue siendo el
-  default del stage.
+
+## Modo real-tg: bots de pruebas + limpieza determinística
+
+El modo real apunta `atc` a la Bot API real (`ATC_STAGE_TG_BASE`) con un
+**bot SUT** de pruebas (mismo nivel de permisos que producción: solo
+*Manage topics*) y un **bot gobernador** (instrumen­to del stage, con
+*Manage topics + Delete messages + Pin*) que prepara y limpia el grupo de
+pruebas de forma determinística, vía un **ledger** (`stage/real/ledger.json`,
+en el host — el Bot API no puede listar temas ni mensajes, así que todo lo
+que el stage crea se registra y el cleanup es un replay inverso).
+
+```bash
+# alta única (tú): 2 bots con @BotFather, grupo "ATC Stage" con Topics,
+# SUT admin con Manage topics; gobernador con topics+delete+pin.
+# Tokens → lab02:~/work/atc-stage/stage/real/.env-real (600, gitignored).
+
+cd ~/work/atc-stage/stage
+./up.sh --real          # valida ambos bots con getMe y levanta solo atc
+./real/prepare.sh       # replay de ledger → crea tema stage-<ts> → idempotente
+./real/smoke-real.sh    # E2E interactivo (tú aprietas botones/replies)
+./real/cleanup.sh       # replay inverso → grupo limpio → ledger vacío
+./reset.sh --real       # cleanup + down -v (el ledger sobrevive al reset)
+```
+
+- `stage/real/lib.sh`: `tg_call` (respeta `TG_API_BASE` para testear contra
+  el mock) y helpers del ledger con `flock` y escritura atómica.
+- La recovery de tema borrado se prueba borrando el tema a mano (la API no
+  lo permite programáticamente sin conocer su id): `smoke-real.sh` te lo
+  pide y verifica que atc recrea el tema.
+- El modo **mock sigue siendo el default** y el smoke automático (13/13) es
+  la regresión de cada cambio; el modo real es validación manual pre-release.
 
 ## Flujo de trabajo de desarrollo
 
