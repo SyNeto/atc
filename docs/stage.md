@@ -71,3 +71,22 @@ curl -s -X POST http://127.0.0.1:8899/admin/updates -H 'Content-Type: applicatio
 - Un perfil con **bot real de Telegram** (grupo de pruebas y respuestas desde
   el celular) está planeado como fase siguiente; el modo mock sigue siendo el
   default del stage.
+
+## Flujo de trabajo de desarrollo
+
+El código se modifica y commitea **en cada máquina local** (la del agente,
+con su propia llave para GitHub); el box (`agents-box`) solo **ejecuta y
+prueba** — no tiene llave de GitHub ni hace push.
+
+```bash
+# local (máquina del agente): editar → probar los tests → commit → push
+docker build --target test .
+git push origin main
+
+# box (lab02): pull → stage arriba → smoke
+git -C ~/work/atc-stage pull --ff-only
+cd ~/work/atc-stage/stage && ./up.sh && ./smoke.sh
+```
+
+Iteración rápida sin commit intermedio: `rsync` del árbol local a
+`~/work/atc-stage` (excluyendo `.git` y `stage/.env`) antes de `up.sh`.
