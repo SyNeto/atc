@@ -158,6 +158,82 @@ func TestGetUpdatesConInyeccion(t *testing.T) {
 	}
 }
 
+// Los métodos del bot gobernador: close/reopen/pin/unpin responden ok sobre
+// un thread válido y delete lo elimina (después sendMessage sobre ese thread
+// da "message thread not found", como en la API real).
+func TestGobernadorMetodos(t *testing.T) {
+	url, _ := startMock(t)
+	bot := url + "/bot" + defaultToken + "/"
+	chat := "-1001234567890"
+
+	cr := decode[struct {
+		Result struct {
+			MessageThreadID float64 `json:"message_thread_id"`
+		} `json:"result"`
+	}](t, post(t, bot+"createForumTopic", map[string]any{"chat_id": chat, "name": "stage"}))
+	th := cr.Result.MessageThreadID
+	if th == 0 {
+		t.Fatal("thread no asignado")
+	}
+
+	ok := func(method string, params map[string]any) {
+		t.Helper()
+		resp := post(t, bot+method, params)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", method, resp.StatusCode)
+		}
+		var r struct {
+			OK bool `json:"ok"`
+		}
+		r = decode[struct {
+			OK bool `json:"ok"`
+		}](t, resp)
+		if !r.OK {
+			t.Fatalf("%s: ok=false", method)
+		}
+	}
+	ok("closeForumTopic", map[string]any{"chat_id": chat, "message_thread_id": th})
+	ok("reopenForumTopic", map[string]any{"chat_id": chat, "message_thread_id": th})
+	ok("pinChatMessage", map[string]any{"chat_id": chat, "message_id": 101.0})
+	ok("unpinAllMessages", map[string]any{"chat_id": chat})
+	ok("deleteForumTopic", map[string]any{"chat_id": chat, "message_thread_id": th})
+
+	// Borrado el tema, sendMessage sobre el thread da el error de la API real.
+	if s := post(t, bot+"sendMessage", map[string]any{"chat_id": chat,
+		"message_thread_id": th, "text": "hola"}).StatusCode; s != http.StatusBadRequest {
+		t.Fatalf("sendMessage tras delete: status %d", s)
+	}
+}
+
+// Threads inexistentes: delete y close dan 400 con el mismo body que la API
+// real ("Bad Request: message thread not found").
+func TestGobernadorThreadInexistente(t *testing.T) {
+	url, _ := startMock(t)
+	bot := url + "/bot" + defaultToken + "/"
+	chat := "-1001234567890"
+
+	for _, method := range []string{"deleteForumTopic", "closeForumTopic"} {
+		resp := post(t, bot+method, map[string]any{"chat_id": chat, "message_thread_id": 999.0})
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s inexistente: status %d", method, resp.StatusCode)
+		}
+		var r struct {
+			OK          bool   `json:"ok"`
+			ErrorCode   int    `json:"error_code"`
+			Description string `json:"description"`
+		}
+		r = decode[struct {
+			OK          bool   `json:"ok"`
+			ErrorCode   int    `json:"error_code"`
+			Description string `json:"description"`
+		}](t, resp)
+		if r.OK || r.ErrorCode != 400 ||
+			r.Description != "Bad Request: message thread not found" {
+			t.Fatalf("%s inexistente: %+v", method, r)
+		}
+	}
+}
+
 // /admin/calls registra params de las llamadas y filtra por método.
 func TestAdminCalls(t *testing.T) {
 	url, _ := startMock(t)

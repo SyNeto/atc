@@ -12,6 +12,12 @@
 //	POST /admin/reset    — borra llamadas, updates y temas.
 //	GET  /healthz
 //
+// Además de los métodos que consume atc (sendMessage, createForumTopic,
+// getUpdates, editMessageText, answerCallbackQuery), sirve los métodos del
+// bot gobernador con los mismos shapes que la API real, para que las
+// pruebas de limpieza (stage/real) sean herméticas: deleteForumTopic,
+// closeForumTopic, reopenForumTopic, unpinAllMessages, pinChatMessage.
+//
 // Variables: MOCK_ADDR (default ":8089") y MOCK_TOKEN (default el mismo que
 // internal/telegram/telegramtest).
 package main
@@ -105,6 +111,14 @@ func (m *mock) bot(w http.ResponseWriter, r *http.Request) {
 		m.sendMessage(w, params)
 	case "createForumTopic":
 		m.createForumTopic(w, params)
+	case "deleteForumTopic":
+		m.deleteForumTopic(w, params)
+	case "closeForumTopic":
+		m.closeForumTopic(w, params)
+	case "reopenForumTopic":
+		m.reopenForumTopic(w, params)
+	case "unpinAllMessages", "pinChatMessage":
+		writeOK(w, true)
 	case "getUpdates":
 		m.getUpdates(w, r, params)
 	case "editMessageText", "answerCallbackQuery":
@@ -119,8 +133,7 @@ func (m *mock) bot(w http.ResponseWriter, r *http.Request) {
 
 func (m *mock) sendMessage(w http.ResponseWriter, params map[string]any) {
 	if th, ok := params["message_thread_id"].(float64); ok && !m.hasThread(int(th)) {
-		w.WriteHeader(http.StatusBadRequest)
-		_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}`))
+		threadNotFound(w)
 		return
 	}
 	m.mu.Lock()
@@ -137,6 +150,35 @@ func (m *mock) createForumTopic(w http.ResponseWriter, params map[string]any) {
 	m.threads[th] = true
 	m.mu.Unlock()
 	writeOK(w, map[string]any{"message_thread_id": th, "name": params["name"]})
+}
+
+// deleteForumTopic borra un tema: igual que la API real, 400 si el thread no
+// existe ("Bad Request: message thread not found"). Al borrarlo, sendMessage
+// sobre ese thread pasa a fallar con el mismo error — es la señal que
+// notify.Service usa para recuperarse creando un tema nuevo.
+func (m *mock) deleteForumTopic(w http.ResponseWriter, params map[string]any) {
+	th, ok := params["message_thread_id"].(float64)
+	if !ok || !m.takeThread(int(th)) {
+		threadNotFound(w)
+		return
+	}
+	writeOK(w, true)
+}
+
+// closeForumTopic cierra un tema; como la API real, 400 si no existe.
+func (m *mock) closeForumTopic(w http.ResponseWriter, params map[string]any) {
+	th, ok := params["message_thread_id"].(float64)
+	if !ok || !m.hasThread(int(th)) {
+		threadNotFound(w)
+		return
+	}
+	writeOK(w, true)
+}
+
+// reopenForumTopic reabre un tema cerrado (ok incondicional, igual que la
+// API real cuando el chat y el thread son válidos).
+func (m *mock) reopenForumTopic(w http.ResponseWriter, params map[string]any) {
+	writeOK(w, true)
 }
 
 // getUpdates hace long polling: retiene la petición hasta el timeout o hasta
@@ -177,6 +219,17 @@ func (m *mock) hasThread(id int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.threads[id]
+}
+
+// takeThread elimina el thread y devuelve si existía (atómico).
+func (m *mock) takeThread(id int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.threads[id] {
+		return false
+	}
+	delete(m.threads, id)
+	return true
 }
 
 // ---------- API de administración ----------
@@ -241,6 +294,11 @@ func fnum(v any) float64 {
 func notFound(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusNotFound)
 	_, _ = w.Write([]byte(`{"ok":false,"error_code":404,"description":"Not Found"}`))
+}
+
+func threadNotFound(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusBadRequest)
+	_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: message thread not found"}`))
 }
 
 func writeOK(w http.ResponseWriter, result any) {
