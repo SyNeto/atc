@@ -521,19 +521,41 @@ func (s *Service) handleCallback(ctx context.Context, c *telegram.CallbackQuery)
 	_ = s.tg.AnswerCallbackQuery(ctx, c.ID, "Registrado: "+q.Options[idx], false)
 }
 
-func (s *Service) handleReply(ctx context.Context, m *telegram.Message) {
-	if m.ReplyToMessage == nil || m.From == nil || m.Chat == nil || strings.TrimSpace(m.Text) == "" {
-		return
+// SeeMessage registra el chat y el usuario vistos de un mensaje. Lo llama el
+// router del inbox por los mensajes que enruta fuera de HandleUpdate (reglas
+// 1 y 2 del canal abierto), para no perder el whoami.
+func (s *Service) SeeMessage(m *telegram.Message) {
+	if m.Chat != nil {
+		_ = s.st.SeeChat(m.Chat.ID, m.Chat.Title, m.Chat.Type)
+	}
+	if m.From != nil {
+		s.seeUser(*m.From)
+	}
+}
+
+// TryHandleMessage procesa un reply como posible respuesta de texto libre a
+// una pregunta pendiente: la busca por el mensaje original o el prompt de
+// ForceReply, valida pending + AllowText + autorización y registra la
+// respuesta (la misma lógica que hace HandleUpdate con los replies). Regresa
+// si efectivamente respondió: el router del inbox la usa para decidir si el
+// reply va al inbox (regla 2 del canal abierto).
+func (s *Service) TryHandleMessage(ctx context.Context, m *telegram.Message) bool {
+	if m == nil || m.ReplyToMessage == nil || m.From == nil || m.Chat == nil || strings.TrimSpace(m.Text) == "" {
+		return false
 	}
 	q, err := s.st.QuestionByMessage(strconv.FormatInt(m.Chat.ID, 10), m.ReplyToMessage.MessageID)
 	if err != nil || q.Status != store.StatusPending || !q.AllowText {
-		return
+		return false
 	}
 	if !s.canAnswer(q, m.From.ID) {
 		s.log.Warn("respuesta no autorizada", "id", q.ID, "team", q.TeamID, "user_id", m.From.ID, "user", m.From.DisplayName())
-		return
+		return false
 	}
-	s.answer(ctx, q, nil, strings.TrimSpace(m.Text), *m.From, ViaTelegram)
+	return s.answer(ctx, q, nil, strings.TrimSpace(m.Text), *m.From, ViaTelegram)
+}
+
+func (s *Service) handleReply(ctx context.Context, m *telegram.Message) {
+	s.TryHandleMessage(ctx, m)
 }
 
 // answer registra la respuesta si la pregunta sigue pendiente (la primera

@@ -25,6 +25,7 @@ import (
 	"atc/internal/ask"
 	"atc/internal/config"
 	"atc/internal/httpapi"
+	"atc/internal/inbox"
 	"atc/internal/mcpserver"
 	"atc/internal/notify"
 	"atc/internal/store"
@@ -106,7 +107,23 @@ func serve(cfg config.Config, log *slog.Logger) error {
 	svc := notify.NewService(tg, st, cfg.ChatID, log)
 	asks := ask.New(tg, svc, st, ask.Config{Allowed: cfg.AllowedUserIDs,
 		DefaultTTL: cfg.QuestionTTL, MaxTTL: cfg.QuestionMaxTTL}, log)
-	poller := ask.NewPoller(tg, st, asks.HandleUpdate, asks.Pending,
+
+	// Canal abierto usuario→agente (docs/plans/inbox-delegacion.md). Para la
+	// regla del reply hay que saber quién es el propio bot: GetMe una vez al
+	// arrancar; si falla, se degrada (solo /t llena el inbox).
+	var botID int64
+	var botUser string
+	meCtx, cancelMe := context.WithTimeout(context.Background(), 10*time.Second)
+	if me, err := tg.GetMe(meCtx); err != nil {
+		log.Warn("inbox: no pude obtener el propio bot (GetMe); solo /t enviará mensajes al inbox", "error", err.Error())
+	} else {
+		botID, botUser = me.ID, me.Username
+	}
+	cancelMe()
+
+	inboxSvc := inbox.NewService(st, log)
+	router := inbox.NewRouter(asks, inboxSvc, botID, botUser, log)
+	poller := ask.NewPoller(tg, st, router.HandleUpdate, asks.Pending,
 		ask.PollerConfig{Mode: cfg.PollMode, Wait: cfg.PollWait, Interval: cfg.PollInterval}, log)
 	asks.OnCreate = poller.Wake
 

@@ -1,5 +1,6 @@
 // Package store persiste el estado en SQLite (Go puro, sin cgo): temas,
-// preguntas y respuestas, el offset de getUpdates y los chats/usuarios vistos.
+// preguntas y respuestas, el inbox del canal abierto, el offset de getUpdates
+// y los chats/usuarios vistos.
 package store
 
 import (
@@ -141,6 +142,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
   detail  TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS audit_log_when ON audit_log(at, id);
+CREATE TABLE IF NOT EXISTS inbox (
+  id TEXT PRIMARY KEY,
+  team_id TEXT NOT NULL DEFAULT '',
+  chat_id TEXT NOT NULL,
+  thread_id INTEGER NOT NULL DEFAULT 0,
+  user_id INTEGER NOT NULL,
+  user_name TEXT NOT NULL,
+  text TEXT NOT NULL,
+  reply_to_message_id INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  acked_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS inbox_unacked ON inbox(acked_at, created_at);
 `
 
 // Open abre (o crea) la base. Si existe legacyJSON (el topics.json de la v1) y
