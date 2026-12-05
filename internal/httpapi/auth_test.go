@@ -33,7 +33,7 @@ func setupKeys(t *testing.T) (*httptest.Server, *store.Store) {
 	svc := notify.NewService(tg, st, "-1001", quiet)
 	asks := ask.New(tg, svc, st, ask.Config{Allowed: map[int64]bool{42: true}}, quiet)
 	srv := httptest.NewServer(httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, APIToken: apiToken, Keys: st,
-		MCP: mcpserver.New(svc, asks, "test", quiet), Log: quiet}))
+		MCP: mcpserver.New(svc, asks, nil, "test", quiet), Log: quiet}))
 	t.Cleanup(srv.Close)
 	return srv, st
 }
@@ -168,7 +168,7 @@ func TestMCPWithoutIdentityFailsClosed(t *testing.T) {
 	defer st.Close()
 	tg := telegram.New(f.URL, telegramtest.Token, quiet)
 	svc := notify.NewService(tg, st, "-1001", quiet)
-	srv := httptest.NewServer(mcpserver.New(svc, nil, "test", quiet))
+	srv := httptest.NewServer(mcpserver.New(svc, nil, nil, "test", quiet))
 	defer srv.Close()
 	if _, err := mcpSession(t, srv, apiToken); err == nil {
 		t.Fatal("conectó sin identidad; quiero rechazo")

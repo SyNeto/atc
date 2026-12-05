@@ -1,4 +1,4 @@
-// Package httpapi expone /healthz, /notify, /questions, /admin/seen y monta el handler MCP.
+// Package httpapi expone /healthz, /notify, /questions, /inbox, /admin/seen y monta el handler MCP.
 package httpapi
 
 import (
@@ -29,6 +29,7 @@ type KeyLookup interface {
 type Deps struct {
 	Notify   *notify.Service
 	Ask      *ask.Service
+	Inbox    InboxAPI // puede ser nil (tests): sin Inbox, /inbox responde 503
 	Poller   *ask.Poller
 	APIToken string
 	Keys     KeyLookup    // puede ser nil: solo se acepta el token admin
@@ -58,6 +59,10 @@ func New(d Deps) http.Handler {
 	mux.Handle("GET /questions", askScope(s.listQuestions))
 	mux.Handle("GET /questions/{id}", askScope(s.getQuestion))
 	mux.Handle("POST /questions/{id}/ack", askScope(s.ackQuestion))
+	// Las rutas del inbox se registran siempre para que el 401 de auth preceda
+	// a cualquier otra respuesta; sin Inbox el handler responde 503.
+	mux.Handle("GET /inbox", askScope(s.listInbox))
+	mux.Handle("POST /inbox/{id}/ack", askScope(s.ackInbox))
 	mux.Handle("DELETE /questions/{id}", askScope(s.cancelQuestion))
 	mux.Handle("GET /admin/seen", s.auth(s.adminOnly(s.seen)))
 	if d.Store != nil {
