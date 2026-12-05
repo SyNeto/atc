@@ -62,7 +62,7 @@ func setupTeams(t *testing.T) *teamEnv {
 	svc := notify.NewService(tg, st, "-1001", quiet)
 	e.asks = ask.New(tg, svc, st, ask.Config{Allowed: map[int64]bool{42: true}}, quiet)
 	e.srv = httptest.NewServer(httpapi.New(httpapi.Deps{Notify: svc, Ask: e.asks, APIToken: apiToken, Keys: st,
-		MCP: mcpserver.New(svc, e.asks, "test", quiet), Log: quiet}))
+		MCP: mcpserver.New(svc, e.asks, nil, "test", quiet), Log: quiet}))
 	t.Cleanup(e.srv.Close)
 	return e
 }

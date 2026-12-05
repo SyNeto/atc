@@ -1,5 +1,5 @@
-// Package mcpserver expone las tools MCP (notify, ask, get_answer, ack_answer, cancel_question)
-// por streamable HTTP.
+// Package mcpserver expone las tools MCP (notify, ask, get_answer, ack_answer,
+// cancel_question, list_unacked, inbox, ack_message) por streamable HTTP.
 package mcpserver
 
 import (
@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"atc/internal/ask"
+	"atc/internal/httpapi"
 	"atc/internal/identity"
 	"atc/internal/notify"
 	"atc/internal/store"
@@ -85,14 +86,41 @@ type ListInput struct {
 	Project string `json:"project,omitempty" jsonschema:"filtrar por proyecto"`
 }
 
+type InboxInput struct {
+	WaitSeconds int   `json:"wait_seconds,omitempty" jsonschema:"si no hay mensajes, esperar hasta N segundos (0-50, default 0)"`
+	UnreadOnly  *bool `json:"unread_only,omitempty" jsonschema:"true (default): solo mensajes sin ack. Parámetro por compatibilidad: la lista siempre es de sin ack"`
+}
+
+type InboxOutput struct {
+	Messages []httpapi.InboxView `json:"messages"`
+}
+
+type AckMessageInput struct {
+	ID string `json:"id" jsonschema:"id del mensaje (lo regresa inbox)"`
+}
+
 type ListOutput struct {
 	Questions []ask.View `json:"questions"`
 }
 
+const inboxDescription = `Lista los mensajes que el usuario mandó a los agentes por Telegram
+(reply a un mensaje del propio bot, o un mensaje que empieza con /t). Devuelve solo los SIN ack.
+
+- wait_seconds: espera opcional (máx. 50) a que llegue un mensaje antes de regresar.
+- unread_only: se mantiene por compatibilidad; la lista siempre es de mensajes sin ack.
+
+Flujo: revisa el inbox al arrancar una tarea y entre pasos largos, actúa sobre lo que
+pide el usuario y márcalo con ack_message; los mensajes sin ack se recuperan tras un
+reinicio. Los mensajes del usuario no se notifican solos: esta tool es la forma de verlos.`
+
+const ackMessageDescription = `Marca un mensaje del inbox como atendido (deja de aparecer en inbox).
+Llámalo después de actuar sobre lo que el usuario pidió; lo que no tiene ack vuelve a
+aparecer en inbox tras un reinicio.`
+
 // New regresa el http.Handler para montar en /mcp.
 // Stateless: cada POST es independiente, así un reinicio del contenedor no
 // invalida las sesiones de los agentes conectados.
-func New(svc *notify.Service, asks *ask.Service, version string, log *slog.Logger) http.Handler {
+func New(svc *notify.Service, asks *ask.Service, inbox httpapi.InboxAPI, version string, log *slog.Logger) http.Handler {
 	server := mcp.NewServer(&mcp.Implementation{Name: "atc", Version: version}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{Name: "notify", Description: notifyDescription},
@@ -197,6 +225,46 @@ func New(svc *notify.Service, asks *ask.Service, version string, log *slog.Logge
 					out.Questions = append(out.Questions, ask.ToView(q))
 				}
 				return nil, out, nil
+			})
+	}
+
+	if inbox != nil {
+		mcp.AddTool(server, &mcp.Tool{Name: "inbox", Description: inboxDescription},
+			func(ctx context.Context, req *mcp.CallToolRequest, in InboxInput) (*mcp.CallToolResult, InboxOutput, error) {
+				_, err := require(req, identity.ScopeAsk)
+				if err != nil {
+					return nil, InboxOutput{}, err
+				}
+				var (
+					msgs []store.InboxMsg
+					err2 error
+				)
+				if wait := min(in.WaitSeconds, 50); wait > 0 {
+					msgs, err2 = inbox.Wait(ctx, time.Duration(wait)*time.Second)
+				} else {
+					msgs, err2 = inbox.ListUnacked(0)
+				}
+				if err2 != nil {
+					return nil, InboxOutput{}, err2
+				}
+				out := InboxOutput{Messages: []httpapi.InboxView{}}
+				for i := range msgs {
+					out.Messages = append(out.Messages, httpapi.InboxToView(&msgs[i]))
+				}
+				return nil, out, nil
+			})
+
+		mcp.AddTool(server, &mcp.Tool{Name: "ack_message", Description: ackMessageDescription},
+			func(ctx context.Context, req *mcp.CallToolRequest, in AckMessageInput) (*mcp.CallToolResult, httpapi.InboxView, error) {
+				_, err := require(req, identity.ScopeAsk)
+				if err != nil {
+					return nil, httpapi.InboxView{}, err
+				}
+				m, err := inbox.Ack(in.ID)
+				if err != nil {
+					return nil, httpapi.InboxView{}, err
+				}
+				return nil, httpapi.InboxToView(m), nil
 			})
 	}
 

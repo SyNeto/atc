@@ -29,11 +29,11 @@ var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func setup(t *testing.T) (*httptest.Server, *telegramtest.Fake) {
 	t.Helper()
-	srv, f, _ := setupFull(t)
+	srv, f, _, _ := setupFull(t)
 	return srv, f
 }
 
-func setupFull(t *testing.T) (*httptest.Server, *telegramtest.Fake, *ask.Service) {
+func setupFull(t *testing.T) (*httptest.Server, *telegramtest.Fake, *ask.Service, *fakeInbox) {
 	t.Helper()
 	f := telegramtest.New(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "agent-notify.db"), "")
@@ -44,10 +44,11 @@ func setupFull(t *testing.T) (*httptest.Server, *telegramtest.Fake, *ask.Service
 		telegram.WithSleep(func(context.Context, time.Duration) error { return nil }))
 	svc := notify.NewService(tg, st, "-1001", quiet)
 	asks := ask.New(tg, svc, st, ask.Config{Allowed: map[int64]bool{42: true}}, quiet)
-	srv := httptest.NewServer(httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, APIToken: apiToken,
-		MCP: mcpserver.New(svc, asks, "test", quiet), Log: quiet}))
+	inb := newFakeInbox()
+	srv := httptest.NewServer(httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, Inbox: inb, APIToken: apiToken,
+		MCP: mcpserver.New(svc, asks, inb, "test", quiet), Log: quiet}))
 	t.Cleanup(srv.Close)
-	return srv, f, asks
+	return srv, f, asks, inb
 }
 
 func post(t *testing.T, url, auth, body string) (*http.Response, map[string]any) {
@@ -149,7 +150,7 @@ func TestMCPToolListedAndCallable(t *testing.T) {
 	for _, tl := range tools.Tools {
 		names[tl.Name] = true
 	}
-	for _, n := range []string{"notify", "ask", "get_answer", "ack_answer", "cancel_question", "list_unacked"} {
+	for _, n := range []string{"notify", "ask", "get_answer", "ack_answer", "cancel_question", "list_unacked", "inbox", "ack_message"} {
 		if !names[n] {
 			t.Fatalf("falta la tool %q: %v", n, names)
 		}
@@ -187,7 +188,7 @@ func get(t *testing.T, url string) (*http.Response, map[string]any) {
 }
 
 func TestQuestionsHTTPFlow(t *testing.T) {
-	srv, _, asks := setupFull(t)
+	srv, _, asks, _ := setupFull(t)
 	auth := "Bearer " + apiToken
 
 	resp, m := post(t, srv.URL+"/questions", auth, `{"question":"¿Despliego?","options":["Sí","No"],"agent":"kiro","project":"tbot"}`)
@@ -235,7 +236,7 @@ func TestQuestionsHTTPFlow(t *testing.T) {
 }
 
 func TestQuestionCancelHTTP(t *testing.T) {
-	srv, f, _ := setupFull(t)
+	srv, f, _, _ := setupFull(t)
 	_, m := post(t, srv.URL+"/questions", "Bearer "+apiToken, `{"question":"¿?"}`)
 	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/questions/"+m["id"].(string), nil)
 	req.Header.Set("Authorization", "Bearer "+apiToken)
@@ -249,7 +250,7 @@ func TestQuestionCancelHTTP(t *testing.T) {
 }
 
 func TestMCPAskFlow(t *testing.T) {
-	srv, _, asks := setupFull(t)
+	srv, _, asks, _ := setupFull(t)
 	ctx := context.Background()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	cs, err := client.Connect(ctx, &mcp.StreamableClientTransport{

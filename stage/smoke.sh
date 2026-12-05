@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Prueba E2E del stage contra el mock de Telegram: salud, autenticación,
 # notify, ask con botones (respuesta autorizada y no autorizada), ack,
-# respuesta libre por reply, cancelación y MCP. Requiere el stage arriba
-# (stage/up.sh). Sale 0 si todo pasó.
+# respuesta libre por reply, cancelación, MCP, recuperación de thread borrado
+# e inbox (reply al bot y /t con ack). Requiere el stage arriba (stage/up.sh).
+# Sale 0 si todo pasó.
 set -euo pipefail
 cd "$(dirname "$0")/.." # raíz del repo
 
@@ -146,6 +147,74 @@ if [ -n "$NT_T" ] && [ "$NT_T" -gt 0 ] 2>/dev/null; then
 else
 	bad "notify al topic «recup-mock»: $NT"
 fi
+
+# 9) Inbox usuario→agente: un reply a un mensaje del propio bot y un comando
+#    /t entran al inbox; el ack los retira. El reply apunta a un message_id
+#    INVENTADO (999999): a atc solo le importa el from.id del reply (987654 es
+#    el id del bot en el mock, ver getMe). El poller es on-demand: sin
+#    preguntas pendientes no lee updates, así que lo ponemos a escuchar con
+#    /admin/seen?listen=… (la misma vía que 'atc whoami') mientras dura la
+#    sección; si el mensaje no aparece en ~10 s, reinyectamos UNA vez y
+#    esperamos hasta ~25 s más (el poller puede estar en su pausa de 30 s).
+BOT_ID=987654
+inbox_get() { curl -sf -H "$AUTH" "$BASE/inbox" 2>/dev/null || true; }
+inbox_wait() { # <$1 texto> <$2 s máx> → imprime la última lista; exit 1 si no apareció
+	local deadline=$((SECONDS + $2)) R=""
+	while :; do
+		R=$(inbox_get)
+		if contains "$R" "$1"; then
+			printf %s "$R"
+			return 0
+		fi
+		[ "$SECONDS" -ge "$deadline" ] && break
+		sleep 2
+	done
+	printf %s "$R"
+	return 1
+}
+inbox_id() { # <$1 texto> → id del primer mensaje sin ack con ese texto
+	{ inbox_get | grep -o '{"id":"[^"]*","from":{"id":[0-9]*,"name":"[^"]*"},"text":"'"$1"'"' | head -1 | cut -d'"' -f4; } 2>/dev/null || true
+}
+inject_reply_bot() { # reply al mensaje inventado 999999 escrito por el bot (id $BOT_ID)
+	inject "{\"message\":{\"message_id\":777,\"text\":\"saca los tests por favor\",\"from\":{\"id\":$USER_ID,\"first_name\":\"Smoke\"},\"chat\":{\"id\":$CHAT_ID,\"title\":\"Stage\",\"type\":\"supergroup\"},\"reply_to_message\":{\"message_id\":999999,\"from\":{\"id\":$BOT_ID,\"first_name\":\"Mock\"}}}}"
+}
+inject_t() { # comando /t sin reply: entra al inbox por regla propia
+	inject "{\"message\":{\"message_id\":778,\"text\":\"/t recordá rotar el token\",\"from\":{\"id\":$USER_ID,\"first_name\":\"Smoke\"},\"chat\":{\"id\":$CHAT_ID,\"title\":\"Stage\",\"type\":\"supergroup\"}}}"
+}
+inbox_case() { # <$1 etiqueta> <$2 texto> <$3 función de inyección>
+	local R="" ID
+	$3
+	R=$(inbox_wait "$2" 10) || true
+	if ! contains "$R" "$2"; then
+		$3 # reintento único de la inyección (getUpdates en frío / pausa del poller)
+		R=$(inbox_wait "$2" 25) || true
+	fi
+	if contains "$R" "$2" && contains "$R" '"acked":false' && ID=$(inbox_id "$2") && [ -n "$ID" ]; then
+		ok "$1 (id $ID)"
+		if contains "$(curl -sf -X POST "$BASE/inbox/$ID/ack" -H "$AUTH" || true)" '"acked":true'; then
+			ok "$1: ack registrado"
+		else
+			bad "$1: ack falló"
+		fi
+		# Por si el reintento duplicó el mensaje: ack a los repetidos restantes.
+		while ID=$(inbox_id "$2") && [ -n "$ID" ]; do
+			curl -sf -X POST "$BASE/inbox/$ID/ack" -H "$AUTH" >/dev/null 2>&1 || true
+		done
+		if ! contains "$(inbox_get)" "$2"; then
+			ok "$1: tras el ack ya no aparece"
+		else
+			bad "$1: sigue en el inbox tras el ack"
+		fi
+	else
+		bad "$1: no apareció en el inbox (lista: $R)"
+	fi
+}
+curl -sf -H "$AUTH" "$BASE/admin/seen?listen=35" >/dev/null 2>&1 & WAKE=$!
+sleep 1
+inbox_case "inbox: reply al bot" "saca los tests" inject_reply_bot
+inbox_case "inbox: /t" "recordá rotar el token" inject_t
+kill "$WAKE" 2>/dev/null || true
+wait "$WAKE" 2>/dev/null || true
 
 echo "== resultado: $pass ✔ / $fail ✘ =="
 [ "$fail" -eq 0 ]
