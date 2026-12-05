@@ -2,9 +2,11 @@ package inbox_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,14 +99,17 @@ func TestAddListAck(t *testing.T) {
 	}
 
 	ok, err := svc.Ack(m.ID)
-	if err != nil || !ok {
-		t.Fatalf("ack: %v %v", ok, err)
+	if err != nil || ok == nil || ok.AckedAt.IsZero() {
+		t.Fatalf("ack: %+v %v", ok, err)
 	}
-	if ok, err := svc.Ack(m.ID); err != nil || ok {
-		t.Fatalf("re-ack: %v %v", ok, err)
+	if m2, err := svc.Ack(m.ID); err != nil || m2 == nil || m2.AckedAt.IsZero() {
+		t.Fatalf("re-ack debe ser idempotente (devuelve el msg ackeado): %+v %v", m2, err)
 	}
 	if ms, _ = svc.ListUnacked(10); len(ms) != 0 {
 		t.Fatalf("tras ack deben desaparecer de la lista: %+v", ms)
+	}
+	if _, err := svc.Ack("no-existe"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("ack de inexistente debe dar ErrNotFound: %v", err)
 	}
 }
 
@@ -114,7 +119,7 @@ func TestWaitWakesOnAdd(t *testing.T) {
 	ctx := context.Background()
 
 	done := make(chan []store.InboxMsg, 1)
-	go func() { done <- svc.Wait(ctx, 5*time.Second) }()
+	go func() { ms, _ := svc.Wait(ctx, 5*time.Second); done <- ms }()
 	time.Sleep(50 * time.Millisecond) // deja a Wait llegar al select
 	if _, err := svc.Add(ctx, msg("corre los tests")); err != nil {
 		t.Fatal(err)
@@ -141,7 +146,10 @@ func TestWaitTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	ms := svc.Wait(ctx, 5*time.Second)
+	ms, err := svc.Wait(ctx, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(ms) != 2 || time.Since(start) > time.Second {
 		t.Fatalf("con mensajes debe regresar de inmediato: %+v (%s)", ms, time.Since(start))
 	}
@@ -154,7 +162,7 @@ func TestWaitTimeout(t *testing.T) {
 		}
 	}
 	start = time.Now()
-	if ms = svc.Wait(ctx, 30*time.Millisecond); len(ms) != 0 {
+	if ms, _ = svc.Wait(ctx, 30*time.Millisecond); len(ms) != 0 {
 		t.Fatalf("vacío: %+v", ms)
 	}
 	if time.Since(start) < 25*time.Millisecond {
@@ -169,7 +177,7 @@ func TestWaitBroadcast(t *testing.T) {
 	const n = 3
 	done := make(chan []store.InboxMsg, n)
 	for i := 0; i < n; i++ {
-		go func() { done <- svc.Wait(ctx, 5*time.Second) }()
+		go func() { ms, _ := svc.Wait(ctx, 5*time.Second); done <- ms }()
 	}
 	time.Sleep(50 * time.Millisecond)
 	if _, err := svc.Add(ctx, msg("broadcast")); err != nil {
@@ -184,5 +192,20 @@ func TestWaitBroadcast(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatalf("espera %d: no despertó", i)
 		}
+	}
+}
+
+// Wait pide al poller que escuche durante su timeout (vía SetListen): sin
+// esto, POLL_MODE on-demand añadiría hasta ~30 s de latencia al canal abierto.
+func TestWaitLlamaListen(t *testing.T) {
+	st, svc := setup(t)
+	defer st.Close()
+	var got atomic.Value
+	svc.SetListen(func(d time.Duration) { got.Store(d) })
+	ctx := context.Background()
+	svc.Wait(ctx, 3*time.Second)
+	d, ok := got.Load().(time.Duration)
+	if !ok || d != 3*time.Second {
+		t.Fatalf("listen = %v, quiero 3s", got.Load())
 	}
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -74,7 +75,16 @@ func TestInboxAddListAck(t *testing.T) {
 		t.Fatalf("ack inexistente: %v %v", ok, err)
 	}
 
-	// Con limit <= 0 hay un default (no un escaneo sin tope).
+	// InboxGet: existe y ErrNotFound para el que no.
+	if got, err := s.InboxGet(ms[0].ID); err != nil || got.Text != ms[0].Text {
+		t.Fatalf("get: %+v %v", got, err)
+	}
+	if _, err := s.InboxGet("noexiste"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get inexistente: %v", err)
+	}
+
+	// limit <= 0 = sin límite (con un solo mensaje, el resultado es igual al
+	// default de antes; el cambio de semántica se cubre con limit<=0 aquí).
 	if ms, err = s.InboxListUnacked(0); err != nil || len(ms) != 1 {
 		t.Fatalf("limit 0: %+v %v", ms, err)
 	}

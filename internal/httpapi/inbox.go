@@ -39,8 +39,8 @@ type InboxView struct {
 	ID               string    `json:"id"`
 	From             InboxFrom `json:"from"`
 	Text             string    `json:"text"`
-	ReplyToMessageID int64     `json:"reply_to_message_id"`
-	ThreadID         int64     `json:"thread_id"`
+	ReplyToMessageID int       `json:"reply_to_message_id"`
+	ThreadID         int       `json:"thread_id"`
 	CreatedAt        time.Time `json:"created_at"`
 	Acked            bool      `json:"acked"`
 }

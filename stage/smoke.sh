@@ -172,8 +172,19 @@ inbox_wait() { # <$1 texto> <$2 s máx> → imprime la última lista; exit 1 si 
 	printf %s "$R"
 	return 1
 }
-inbox_id() { # <$1 texto> → id del primer mensaje sin ack con ese texto
-	{ inbox_get | grep -o '{"id":"[^"]*","from":{"id":[0-9]*,"name":"[^"]*"},"text":"'"$1"'"' | head -1 | cut -d'"' -f4; } 2>/dev/null || true
+inbox_id() { # <$1 subcadena del texto> → id del primer mensaje sin ack que la contenga
+	inbox_get | python3 -c '
+import json, sys
+sub = sys.argv[1]
+try:
+    ms = json.load(sys.stdin)["messages"]
+except Exception:
+    sys.exit(0)
+for m in ms:
+    if not m.get("acked") and sub in m.get("text", ""):
+        print(m["id"])
+        break
+' "$1" 2>/dev/null || true
 }
 inject_reply_bot() { # reply al mensaje inventado 999999 escrito por el bot (id $BOT_ID)
 	inject "{\"message\":{\"message_id\":777,\"text\":\"saca los tests por favor\",\"from\":{\"id\":$USER_ID,\"first_name\":\"Smoke\"},\"chat\":{\"id\":$CHAT_ID,\"title\":\"Stage\",\"type\":\"supergroup\"},\"reply_to_message\":{\"message_id\":999999,\"from\":{\"id\":$BOT_ID,\"first_name\":\"Mock\"}}}}"
@@ -211,8 +222,8 @@ inbox_case() { # <$1 etiqueta> <$2 texto> <$3 función de inyección>
 }
 curl -sf -H "$AUTH" "$BASE/admin/seen?listen=35" >/dev/null 2>&1 & WAKE=$!
 sleep 1
-inbox_case "inbox: reply al bot" "saca los tests" inject_reply_bot
-inbox_case "inbox: /t" "recordá rotar el token" inject_t
+inbox_case "inbox: reply al bot" "saca los tests por favor" inject_reply_bot
+inbox_case "inbox: /t" "/t recordá rotar el token" inject_t
 kill "$WAKE" 2>/dev/null || true
 wait "$WAKE" 2>/dev/null || true
 

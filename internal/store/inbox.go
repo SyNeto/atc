@@ -69,12 +69,13 @@ func (s *Store) InboxAdd(m InboxMsg) (string, error) {
 
 // InboxListUnacked regresa los mensajes sin ack, del más viejo al más nuevo
 // (rowid desempata los creados en el mismo segundo, igual que en questions).
-// limit <= 0 usa un default de 100; el techo es 1000.
+// limit ≤ 0 = sin límite (SQLite: LIMIT -1); positivo, techo 1000.
 func (s *Store) InboxListUnacked(limit int) ([]InboxMsg, error) {
-	if limit <= 0 {
-		limit = 100
-	}
+	// limit ≤ 0 = sin límite (SQLite: LIMIT -1); positivo, techo 1000.
 	limit = min(limit, 1000)
+	if limit <= 0 {
+		limit = -1
+	}
 	rows, err := s.db.Query(`SELECT ` + inboxCols + ` FROM inbox WHERE acked_at = 0
 		ORDER BY created_at ASC, rowid ASC LIMIT ` + strconv.Itoa(limit))
 	if err != nil {
@@ -103,4 +104,13 @@ func (s *Store) InboxAck(id string) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n == 1, nil
+}
+
+// InboxGet regresa el mensaje (con o sin ack); ErrNotFound si no existe.
+func (s *Store) InboxGet(id string) (InboxMsg, error) {
+	m, err := scanInbox(s.db.QueryRow(`SELECT `+inboxCols+` FROM inbox WHERE id = ?`, id))
+	if err != nil {
+		return InboxMsg{}, err
+	}
+	return *m, nil
 }

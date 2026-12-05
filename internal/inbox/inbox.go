@@ -32,6 +32,9 @@ type Service struct {
 
 	mu      sync.Mutex
 	wakeers []chan struct{} // un Wait suscrito por canal buffered; Add despierta
+
+	listenMu sync.Mutex
+	listen   func(time.Duration) // hook opcional: fuerza al poller a escuchar
 }
 
 // NewService crea el servicio sobre el store.
@@ -40,6 +43,16 @@ func NewService(st *store.Store, log *slog.Logger) *Service {
 		log = slog.Default()
 	}
 	return &Service{st: st, log: log, now: time.Now}
+}
+
+// SetListen conecta el servicio con el poller: cada Wait pide escuchar
+// durante su timeout, así que un /t del usuario se captura al instante aunque
+// el poller esté en on-demand sin preguntas pendientes (POLL_MODE on-demand).
+// Llamarla después de crear el poller.
+func (s *Service) SetListen(f func(time.Duration)) {
+	s.listenMu.Lock()
+	defer s.listenMu.Unlock()
+	s.listen = f
 }
 
 // Add inserta el mensaje en el inbox (el texto va tal cual, decisión
@@ -60,32 +73,48 @@ func (s *Service) Add(ctx context.Context, m store.InboxMsg) (store.InboxMsg, er
 	return m, nil
 }
 
-// ListUnacked regresa los mensajes sin ack, del más viejo al más nuevo.
+// ListUnacked regresa los mensajes sin ack, del más viejo al más nuevo
+// (limit ≤ 0 = sin límite; el HTTP aplica su default).
 func (s *Service) ListUnacked(limit int) ([]store.InboxMsg, error) {
 	return s.st.InboxListUnacked(limit)
 }
 
-// Ack marca el mensaje como consumido por el agente. Regresa true solo si
-// existía y seguía sin ack.
-func (s *Service) Ack(id string) (bool, error) {
+// Ack marca el mensaje como atendido y lo regresa ya ackeado. Idempotente:
+// si ya estaba ackeado lo devuelve igual. ErrNotFound si no existe.
+func (s *Service) Ack(id string) (*store.InboxMsg, error) {
 	ok, err := s.st.InboxAck(id)
+	if err != nil {
+		return nil, err
+	}
 	if ok {
 		s.log.Info("ack", "kind", "inbox", "id", id)
 	}
-	return ok, err
+	m, err := s.st.InboxGet(id)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
 }
 
 // Wait regresa los mensajes sin ack disponibles. Si no hay ninguno, espera
 // hasta timeout (recortado a MaxWait) o hasta que Add inserte uno nuevo
 // (broadcast por canal, sin reintentos ni polling) y vuelve a listar: el
 // long-poll de la fase 2. Nunca regresa error; si la base falla, regresa lo
-// que pueda (lista vacía) y el error queda en el log.
-func (s *Service) Wait(ctx context.Context, timeout time.Duration) []store.InboxMsg {
+// que pueda (lista vacía y error). El long-poll de la fase 2.
+func (s *Service) Wait(ctx context.Context, timeout time.Duration) ([]store.InboxMsg, error) {
 	timeout = min(max(timeout, 0), MaxWait)
+	s.listenMu.Lock()
+	listen := s.listen
+	s.listenMu.Unlock()
+	if listen != nil && timeout > 0 {
+		listen(timeout) // el poller sale de su siesta: sin esto, on-demand añade hasta ~30 s
+	}
 	ch := s.subscribe()
 	defer s.unsubscribe(ch)
-	if msgs, err := s.ListUnacked(defaultListLimit); err == nil && len(msgs) > 0 {
-		return msgs
+	if msgs, err := s.ListUnacked(defaultListLimit); err != nil {
+		return nil, err
+	} else if len(msgs) > 0 {
+		return msgs, nil
 	}
 	t := time.NewTimer(timeout)
 	defer t.Stop()
@@ -94,12 +123,7 @@ func (s *Service) Wait(ctx context.Context, timeout time.Duration) []store.Inbox
 	case <-t.C:
 	case <-ctx.Done():
 	}
-	msgs, err := s.ListUnacked(defaultListLimit)
-	if err != nil {
-		s.log.Error("inbox: listar sin ack", "error", err.Error())
-		return nil
-	}
-	return msgs
+	return s.ListUnacked(defaultListLimit)
 }
 
 // subscribe registra un canal de despertar para este Wait.

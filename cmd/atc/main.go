@@ -126,6 +126,7 @@ func serve(cfg config.Config, log *slog.Logger) error {
 	poller := ask.NewPoller(tg, st, router.HandleUpdate, asks.Pending,
 		ask.PollerConfig{Mode: cfg.PollMode, Wait: cfg.PollWait, Interval: cfg.PollInterval}, log)
 	asks.OnCreate = poller.Wake
+	inboxSvc.SetListen(poller.Listen)
 
 	// Backoffice web (issue #22): solo si ATC_UI no está en off. Las sesiones
 	// web usan cookies propias y no sirven para las rutas del API.
@@ -137,8 +138,8 @@ func serve(cfg config.Config, log *slog.Logger) error {
 		log.Info("ui", "enabled", false)
 	}
 
-	handler := httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, Poller: poller, APIToken: cfg.APIToken, Keys: st, Store: st,
-		MCP: mcpserver.New(svc, asks, version, log), Web: webSvc, Log: log})
+	handler := httpapi.New(httpapi.Deps{Notify: svc, Ask: asks, Inbox: inboxSvc, Poller: poller, APIToken: cfg.APIToken, Keys: st, Store: st,
+		MCP: mcpserver.New(svc, asks, inboxSvc, version, log), Web: webSvc, Log: log})
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
