@@ -115,3 +115,28 @@ reales ni tokens. Referencias a nombres de la API congelada arriba.
 | GetMe no disponible al arrancar | WARN + degradación a regla 1 (/t siempre funciona) |
 | Spam de humanos en grupos con gente | Modo privacidad intacto: solo replies al bot y /t |
 | Conflicto README/AGENTS entre T-B y T-C | T-B no toca docs (scope); T-C los integra |
+
+## Addendum (v0.2.0): etiquetas y feedback de captura
+
+El uso real multi-agente y multi-tópico mostró dos capturas equivocadas
+(woo-docs, 2026-12-09): un reply hecho para etiquetar a alguien quedó
+registrado como *respuesta* de un ask — Telegram omite `reply_to_message.from`
+en mensajes viejos, así que el reply no calificaba por `Qualifies` y el flujo
+de siempre lo comía igual — y los replies de etiquetado sobre notificaciones
+del bot entran al inbox como órdenes.
+
+- **Filtro anti-etiquetas:** un reply cuyo texto es SOLO menciones (`@usuario`,
+  separadas por espacios/comas/saltos, con adornos de emoji o puntuación) se
+  descarta: no responde asks, no entra al inbox y deja audit
+  (`inbox.discarded`, sin el texto). Aplica en la regla 2 y en la regla 3
+  (vía router). Un reply con cualquier otra palabra ("@fulano revisa esto")
+  se procesa normal, y la regla 1 (`/t`) nunca se filtra.
+- **Feedback de captura:** el bot reacciona al mensaje del usuario — 👏 cuando
+  su reply quedó registrado como respuesta de una pregunta, 👍 cuando entró al
+  inbox (emojis del set permitido de Telegram). Mecánica: `Reactor`
+  (`setMessageReaction` del client) + hook `ask.OnAnswer`; sin reactor el
+  router sigue funcionando igual.
+- **Herramientas:** `telegrammock` y `telegramtest` soportan
+  `setMessageReaction`; el smoke de stage queda en 28 checks (sección
+  "etiquetas y feedback"). Tests unitarios del router cubren el filtro en
+  ambas reglas, el caso sin `from` en el reply y las reacciones.
