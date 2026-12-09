@@ -62,6 +62,11 @@ type Service struct {
 
 	// OnCreate se llama tras publicar una pregunta (el poller se despierta).
 	OnCreate func()
+
+	// OnAnswer se llama cuando un reply de Telegram queda registrado como
+	// respuesta de texto (TryHandleMessage ganó): el router lo usa para el
+	// feedback de captura (reacción 👏). Nunca nil (New lo inicializa).
+	OnAnswer func(ctx context.Context, m *telegram.Message)
 }
 
 func New(tg TG, sender *notify.Service, st *store.Store, cfg Config, log *slog.Logger) *Service {
@@ -75,7 +80,8 @@ func New(tg TG, sender *notify.Service, st *store.Store, cfg Config, log *slog.L
 		cfg.MaxTTL = 24 * time.Hour
 	}
 	return &Service{tg: tg, sender: sender, st: st, cfg: cfg, log: log, now: time.Now,
-		waiters: map[string][]chan struct{}{}, OnCreate: func() {}}
+		waiters: map[string][]chan struct{}{}, OnCreate: func() {},
+		OnAnswer: func(context.Context, *telegram.Message) {}}
 }
 
 // Request es la entrada de POST /questions y de la tool MCP ask.
@@ -551,7 +557,11 @@ func (s *Service) TryHandleMessage(ctx context.Context, m *telegram.Message) boo
 		s.log.Warn("respuesta no autorizada", "id", q.ID, "team", q.TeamID, "user_id", m.From.ID, "user", m.From.DisplayName())
 		return false
 	}
-	return s.answer(ctx, q, nil, strings.TrimSpace(m.Text), *m.From, ViaTelegram)
+	if s.answer(ctx, q, nil, strings.TrimSpace(m.Text), *m.From, ViaTelegram) {
+		s.OnAnswer(ctx, m)
+		return true
+	}
+	return false
 }
 
 func (s *Service) handleReply(ctx context.Context, m *telegram.Message) {

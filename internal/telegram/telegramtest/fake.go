@@ -126,7 +126,7 @@ func (f *Fake) handle(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeOK(w, out)
-	case "editMessageText", "answerCallbackQuery":
+	case "editMessageText", "answerCallbackQuery", "setMessageReaction":
 		writeOK(w, true)
 	case "getMe":
 		writeOK(w, map[string]any{"id": 987654, "is_bot": true, "first_name": "Mock", "username": "mock_bot"})

@@ -3,6 +3,8 @@ package inbox_test
 import (
 	"context"
 	"path/filepath"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +33,43 @@ func setupRouter(t *testing.T, botID int64, botUser string) (*store.Store, *ask.
 	svc := notify.NewService(tg, st, chatIDRT, quiet)
 	asks := ask.New(tg, svc, st, ask.Config{Allowed: map[int64]bool{me: true}}, quiet)
 	ib := inbox.NewService(st, quiet)
-	return st, asks, ib, inbox.NewRouter(asks, ib, botID, botUser, quiet)
+	rt := inbox.NewRouter(asks, ib, botID, botUser, quiet)
+	rx := &reactRecorder{}
+	rt.SetReactor(rx)
+	asks.OnAnswer = rt.ReactAnswer
+	lastReact = rx
+	return st, asks, ib, rt
+}
+
+// lastReact guarda el reactRecorder del último setupRouter: los tests de este
+// archivo corren en serie, sin t.Parallel.
+var lastReact *reactRecorder
+
+func reactOf(*inbox.Router) *reactRecorder { return lastReact }
+
+// reactRecorder graba las reacciones de feedback del router.
+type reactRecorder struct {
+	mu  sync.Mutex
+	got []string // "<messageID>:<emoji>"
+}
+
+func (r *reactRecorder) React(_ context.Context, _ string, messageID int, emoji string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.got = append(r.got, strconv.Itoa(messageID)+":"+emoji)
+	return nil
+}
+
+func (r *reactRecorder) has(msg int, emoji string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	want := strconv.Itoa(msg) + ":" + emoji
+	for _, s := range r.got {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }
 
 // botReplyUpdate arma un reply: toBot indica si el mensaje al que se responde
@@ -45,6 +83,17 @@ func botReplyUpdate(to int, toBot bool, text string) telegram.Update {
 		MessageID: 999, Text: text, From: &telegram.User{ID: me, FirstName: "Ana"},
 		Chat:           &telegram.Chat{ID: -1001234567890, Title: "Mi Lab", Type: "supergroup"},
 		ReplyToMessage: &telegram.Message{MessageID: to, From: from},
+	}}
+}
+
+// replyNoFrom arma un reply cuyo reply_to_message NO trae from: Telegram
+// omite el remitente del mensaje citado en mensajes viejos (> 24 h) — así se
+// perdió el caso woo-docs (el router no puede ver que respondía al bot).
+func replyNoFrom(to int, text string) telegram.Update {
+	return telegram.Update{Message: &telegram.Message{
+		MessageID: 999, Text: text, From: &telegram.User{ID: me, FirstName: "Ana"},
+		Chat:           &telegram.Chat{ID: -1001234567890, Title: "Mi Lab", Type: "supergroup"},
+		ReplyToMessage: &telegram.Message{MessageID: to},
 	}}
 }
 
@@ -121,6 +170,143 @@ func TestRouterReplyAnswersQuestion(t *testing.T) {
 	}
 	if got.Status != store.StatusAnswered || got.AnswerText != "sí, en verde" {
 		t.Errorf("pregunta: %+v", got)
+	}
+}
+
+// Regla 2, filtro de etiquetas: un reply que es SOLO menciones (@a @b) no es
+// respuesta ni orden: no consume la pregunta pendiente, no va al inbox y deja
+// audit de descarte.
+func TestRouterOnlyMentionsDiscarded(t *testing.T) {
+	ctx := context.Background()
+	st, asks, ib, rt := setupRouter(t, botID, botUser)
+
+	q, err := asks.Ask(ctx, "test", ask.Request{Question: "¿Qué dominio falta?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, txt := range []string{"@fulano", "@fulano @betope", "@Fulano. 🙏", "@ana1, @beto2\t@c3d4", "@fulano 👏"} {
+		rt.HandleUpdate(ctx, botReplyUpdate(q.MessageID, true, txt))
+	}
+	if ms := unacked(t, ib); len(ms) != 0 {
+		t.Fatalf("solo-@ no debe capturar al inbox: %+v", ms)
+	}
+	got, err := st.GetQuestion(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.StatusPending {
+		t.Errorf("solo-@ no debe responder la pregunta; quedó %s", got.Status)
+	}
+}
+
+// El mismo filtro NO atrapa texto con contenido: "@fulano revisa esto" es una
+// respuesta de texto real para la pregunta (o orden, si no es pregunta).
+func TestRouterMentionWithContentStillAnswers(t *testing.T) {
+	ctx := context.Background()
+	st, asks, ib, rt := setupRouter(t, botID, botUser)
+
+	q, err := asks.Ask(ctx, "test", ask.Request{Question: "¿Corres los tests?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt.HandleUpdate(ctx, botReplyUpdate(q.MessageID, true, "@fulano revisa esto"))
+	if ms := unacked(t, ib); len(ms) != 0 {
+		t.Fatalf("el inbox debe quedar vacío: %+v", ms)
+	}
+	got, err := st.GetQuestion(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.StatusAnswered || got.AnswerText != "@fulano revisa esto" {
+		t.Errorf("pregunta: %+v", got)
+	}
+}
+
+// Feedback de captura: consumir como respuesta reacciona 👏; mandar al inbox,
+// 👍. Sin reactor el router sigue funcionando (se cubre con el nil default en
+// otros tests de este archivo que no lo ponen… este archivo siempre lo pone,
+// así que aquí se valida el emoji y el message id).
+func TestRouterReactionsOnCapture(t *testing.T) {
+	ctx := context.Background()
+	_, asks, ib, rt := setupRouter(t, botID, botUser)
+	rx := reactOf(rt)
+
+	q, err := asks.Ask(ctx, "test", ask.Request{Question: "¿Corres los tests?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1) respuesta → 👏 sobre el mensaje del usuario
+	rt.HandleUpdate(ctx, botReplyUpdate(q.MessageID, true, "sí"))
+	if !rx.has(999, "👏") {
+		t.Errorf("quiero reacción 👏 en el reply de respuesta; got=%v", rx.got)
+	}
+
+	// 2) no-pregunta → inbox + 👍 sobre el mensaje del usuario
+	rt.HandleUpdate(ctx, botReplyUpdate(1, true, "Has un poc"))
+	ms := unacked(t, ib)
+	if len(ms) != 1 {
+		t.Fatalf("inbox = %d, quiero 1", len(ms))
+	}
+	if !rx.has(999, "👍") {
+		t.Errorf("quiero reacción 👍 en el reply a inbox; got=%v", rx.got)
+	}
+}
+
+// Regla 3: el reply a la pregunta sin from en el reply_to (Telegram en
+// mensajes viejos) no califica por Qualifies; el guard de etiquetas del
+// default evita que ask se lo coma como respuesta.
+func TestRouterRule3OnlyMentionsDiscarded(t *testing.T) {
+	ctx := context.Background()
+	st, asks, ib, rt := setupRouter(t, botID, botUser)
+
+	q, err := asks.Ask(ctx, "test", ask.Request{Question: "¿Dominio nuevo?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt.HandleUpdate(ctx, replyNoFrom(q.MessageID, "@fulano @betope"))
+	if ms := unacked(t, ib); len(ms) != 0 {
+		t.Fatalf("solo-@ no debe capturar al inbox: %+v", ms)
+	}
+	got, err := st.GetQuestion(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.StatusPending {
+		t.Errorf("solo-@ no debe responder la pregunta; quedó %s", got.Status)
+	}
+	if rx := reactOf(rt); rx.has(999, "👏") || rx.has(999, "👍") {
+		t.Errorf("el descarte no debe reaccionar: %v", rx.got)
+	}
+}
+
+// Regla 3 con contenido: el reply sin from a la pregunta SÍ la responde
+// (flujo de siempre) y dispara el react 👏 vía el hook OnAnswer.
+func TestRouterRule3MentionContentAnswers(t *testing.T) {
+	ctx := context.Background()
+	st, asks, ib, rt := setupRouter(t, botID, botUser)
+
+	q, err := asks.Ask(ctx, "test", ask.Request{Question: "¿Dominio nuevo?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rt.HandleUpdate(ctx, replyNoFrom(q.MessageID, "@fulano revisa esto"))
+	if ms := unacked(t, ib); len(ms) != 0 {
+		t.Fatalf("el inbox debe quedar vacío: %+v", ms)
+	}
+	got, err := st.GetQuestion(q.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.StatusAnswered || got.AnswerText != "@fulano revisa esto" {
+		t.Errorf("pregunta: %+v", got)
+	}
+	if !reactOf(rt).has(999, "👏") {
+		t.Errorf("quiero react 👏 vía OnAnswer")
 	}
 }
 

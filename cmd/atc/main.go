@@ -123,6 +123,8 @@ func serve(cfg config.Config, log *slog.Logger) error {
 
 	inboxSvc := inbox.NewService(st, log)
 	router := inbox.NewRouter(asks, inboxSvc, botID, botUser, log)
+	router.SetReactor(tg)
+	asks.OnAnswer = router.ReactAnswer
 	poller := ask.NewPoller(tg, st, router.HandleUpdate, asks.Pending,
 		ask.PollerConfig{Mode: cfg.PollMode, Wait: cfg.PollWait, Interval: cfg.PollInterval}, log)
 	asks.OnCreate = poller.Wake

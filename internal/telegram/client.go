@@ -301,6 +301,18 @@ func (c *Client) AnswerCallbackQuery(ctx context.Context, id, text string, alert
 	return c.call(ctx, "answerCallbackQuery", p, nil)
 }
 
+// React pone una reacción emoji en un mensaje (setMessageReaction): es feedback
+// cosmético para que el humano vea que el bot consumió su reply. Algunos chats
+// no permiten reacciones: el que llama decide (aquí el router solo loguea).
+func (c *Client) React(ctx context.Context, chatID string, messageID int, emoji string) error {
+	p := map[string]any{
+		"chat_id":    chatID,
+		"message_id": messageID,
+		"reaction":   []map[string]string{{"type": "emoji", "emoji": emoji}},
+	}
+	return c.call(ctx, "setMessageReaction", p, nil)
+}
+
 // CreateForumTopic crea un tema y regresa su message_thread_id.
 func (c *Client) CreateForumTopic(ctx context.Context, chatID, name string) (int, error) {
 	var t struct {

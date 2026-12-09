@@ -16,6 +16,7 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
+	"strings"
 
 	"atc/internal/store"
 	"atc/internal/telegram"
@@ -35,13 +36,33 @@ type Asks interface {
 	SeeMessage(m *telegram.Message)
 }
 
+// Router enruta updates del poller entre ask y el inbox.
 type Router struct {
 	asks  Asks
 	svc   *Service
 	botID int64
 	botU  string
 	log   *slog.Logger
+
+	// rx es el reactor opcional (feedback de captura en el chat). Lo pone
+	// main con el client real; sin reactor el router funciona igual.
+	rx Reactor
 }
+
+// Reactor pone una reacción en un mensaje (setMessageReaction del client).
+type Reactor interface {
+	React(ctx context.Context, chatID string, messageID int, emoji string) error
+}
+
+// Emojis de feedback. Telegram solo acepta su set de reacciones (📥/✅ no son
+// válidos), así que usamos del set permitido.
+const (
+	reactAnswer = "👏" // el reply quedó registrado como respuesta a una pregunta
+	reactInbox  = "👍" // el reply se mandó al inbox como orden
+)
+
+// SetReactor conecta el feedback de captura (main lo llama con el client).
+func (r *Router) SetReactor(rx Reactor) { r.rx = rx }
 
 // NewRouter arma el router. botID y botUsername vienen de GetMe al arrancar;
 // si son 0/"" (GetMe falló), solo la regla 1 (/t sin sufijo) llena el inbox.
@@ -68,15 +89,115 @@ func (r *Router) HandleUpdate(ctx context.Context, u telegram.Update) {
 		r.add(ctx, m)
 	case Qualifies(*m, r.botID, r.botU):
 		// Regla 2: reply al propio bot; primero la pregunta pendiente.
-		if r.asks.TryHandleMessage(ctx, m) {
+		// Un reply que es SOLO etiquetas (@a @b) no es respuesta ni orden:
+		// se descarta con audit (el usuario estaba etiquetando a alguien).
+		if onlyMentions(m.Text) {
+			r.svc.DiscardAudited(m, "solo_menciones")
 			return
 		}
+		if r.asks.TryHandleMessage(ctx, m) {
+			return // el react 👏 lo dispara ask vía OnAnswer
+		}
 		r.add(ctx, m)
+		r.react(ctx, m, reactInbox)
 	default:
 		// Regla 3: todo lo demás va al flujo de siempre (ask lo ignora si no
-		// es una respuesta que le importe).
+		// es una respuesta que le importe). Con un matiz nuevo: una etiqueta
+		// pura (@a @b) como reply tampoco se ofrece a ask como respuesta —
+		// Telegram a veces no trae el from del mensaje respondido (mensajes
+		// viejos), así que aquí el reply a la pregunta del bot NO califica
+		// por Qualifies y sin este guard el ask se la comería igual.
+		if m.ReplyToMessage != nil && onlyMentions(m.Text) &&
+			(m.ReplyToMessage.From == nil || m.ReplyToMessage.From.ID == r.botID) {
+			r.svc.DiscardAudited(m, "solo_menciones")
+			return
+		}
 		r.asks.HandleUpdate(ctx, u)
 	}
+}
+
+// ReactAnswer es el hook que el servicio ask invoca (OnAnswer) cuando un
+// reply del usuario quedó registrado como respuesta: reacciona 👏 como
+// feedback de captura.
+func (r *Router) ReactAnswer(ctx context.Context, m *telegram.Message) {
+	r.react(ctx, m, reactAnswer)
+}
+
+// react deja una reacción en el mensaje del usuario como feedback de captura.
+// Es cosmético: sin reactor o en un chat sin reacciones, solo queda el log.
+func (r *Router) react(ctx context.Context, m *telegram.Message, emoji string) {
+	if r.rx == nil || m.Chat == nil || m.From == nil {
+		return
+	}
+	chatID := strconv.FormatInt(m.Chat.ID, 10)
+	if err := r.rx.React(ctx, chatID, m.MessageID, emoji); err != nil {
+		r.log.Warn("inbox: la reacción de feedback falló", "msg", m.MessageID,
+			"emoji", emoji, "error", err.Error())
+	}
+}
+
+// onlyMentions regresa true si el texto es SOLO etiquetas (@usuario separadas
+// por espacios, comas o saltos, con adornos opcionales): el usuario estaba
+// etiquetando a alguien, no hablándole al bot. Los tokens sin ninguna letra
+// ni dígito (emoji, puntuación suelta) cuentan como adornos y se ignoran.
+// Un reply con cualquier otra palabra ("@a revisa esto") NO es solo-mentions.
+func onlyMentions(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	toks := strings.FieldsFunc(t, func(rn rune) bool {
+		return rn == ' ' || rn == '\t' || rn == '\n' || rn == ',' || rn == ';'
+	})
+	if len(toks) == 0 {
+		return false
+	}
+	for _, tok := range toks {
+		if !hasWordRune(tok) {
+			continue // adorno: emoji o puntuación suelta
+		}
+		if !mentionToken(tok) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasWordRune dice si el token tiene al menos una letra, dígito o @_.
+func hasWordRune(tok string) bool {
+	for _, rn := range tok {
+		if rn == '@' || rn == '_' || (rn >= '0' && rn <= '9') ||
+			(rn >= 'a' && rn <= 'z') || (rn >= 'A' && rn <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionToken valida una etiqueta: "@", core de 4+ caracteres [A-Za-z0-9_]
+// (el username de Telegram), y lo que siga debe ser solo puntuación o emoji
+// de cierre (que se recorta).
+func mentionToken(tok string) bool {
+	if !strings.HasPrefix(tok, "@") {
+		return false
+	}
+	rs := []rune(tok[1:])
+	isWord := func(rn rune) bool {
+		return rn == '_' || (rn >= '0' && rn <= '9') ||
+			(rn >= 'a' && rn <= 'z') || (rn >= 'A' && rn <= 'Z')
+	}
+	for len(rs) > 0 && !isWord(rs[len(rs)-1]) {
+		rs = rs[:len(rs)-1]
+	}
+	if len(rs) < 4 {
+		return false
+	}
+	for _, rn := range rs {
+		if !isWord(rn) {
+			return false
+		}
+	}
+	return true
 }
 
 // add guarda el mensaje en el inbox con el texto completo tal cual.

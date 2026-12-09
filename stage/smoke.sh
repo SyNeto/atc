@@ -227,5 +227,82 @@ inbox_case "inbox: /t" "/t recordá rotar el token" inject_t
 kill "$WAKE" 2>/dev/null || true
 wait "$WAKE" 2>/dev/null || true
 
+# 10) Etiquetas y feedback (canal abierto): un reply que es SOLO etiquetas
+#     (@a @b) no es respuesta ni orden — no consume preguntas, no entra al
+#     inbox y no reacciona. Con contenido ("@fulano revisa esto") SÍ responde
+#     y deja reacción 👏; un reply a notificación del bot con contenido entra
+#     al inbox con reacción 👍.
+echo "== etiquetas y feedback =="
+curl -sf -X POST "$MOCK/admin/reset" >/dev/null
+nreacts() { curl -sf "$MOCK/admin/calls?method=setMessageReaction" 2>/dev/null | grep -o '"emoji"' | wc -l; }
+reacts() { curl -sf "$MOCK/admin/calls?method=setMessageReaction" 2>/dev/null || echo "[]"; }
+
+QE=$(curl -sf -X POST "$BASE/questions" -H "$AUTH" -H 'Content-Type: application/json' \
+	-d '{"question":"¿Dominio nuevo?","allow_text":true,"agent":"smoke"}')
+QEID=$(field "$QE" id); QEMSG=$(num "$QE" message_id)
+click "$QEID" t "$USER_ID"
+sleep 1
+
+# 10a) etiqueta pura: pregunta sigue pending, inbox vacío, cero reacciones
+reply "$QEMSG" "@fulano @betope 👏"
+sleep 2
+if contains "$(curl -sf -H "$AUTH" "$BASE/questions/$QEID")" '"status":"pending"'; then
+	ok "etiqueta pura no consume la pregunta"
+else
+	bad "etiqueta pura respondió la pregunta"
+fi
+if contains "$(inbox_get)" '@fulano'; then
+	bad "etiqueta pura capturada al inbox"
+else
+	ok "etiqueta pura no entra al inbox"
+fi
+if [ "$(nreacts)" -eq 0 ]; then
+	ok "etiqueta pura no reacciona"
+else
+	bad "etiqueta pura generó $(nreacts) reacciones"
+fi
+
+# 10b) mención con contenido: responde y reacciona 👏
+reply "$QEMSG" "@fulano revisa esto"
+AB=$(curl -sf -H "$AUTH" "$BASE/questions/$QEID?wait=10")
+if contains "$AB" '"status":"answered"' && contains "$AB" '@fulano revisa esto'; then
+	ok "mención con contenido responde la pregunta"
+else
+	bad "mención con contenido: $AB"
+fi
+if contains "$(reacts)" '"message_id":999' && contains "$(reacts)" '👏'; then
+	ok "react 👏 en la respuesta"
+else
+	bad "falta react 👏: $(reacts)"
+fi
+
+# 10c) reply a notificación del bot con contenido: inbox + react 👍
+curl -sf -H "$AUTH" "$BASE/admin/seen?listen=35" >/dev/null 2>&1 & WAKE3=$!
+sleep 1
+inject_reply_bot2() {
+	inject "{\"message\":{\"message_id\":780,\"text\":\"etiqueta a fulano con esto\",\"from\":{\"id\":$USER_ID,\"first_name\":\"Smoke\"},\"chat\":{\"id\":$CHAT_ID,\"title\":\"Stage\",\"type\":\"supergroup\"},\"reply_to_message\":{\"message_id\":999999,\"from\":{\"id\":$BOT_ID,\"first_name\":\"Mock\"}}}}"
+}
+inject_reply_bot2
+R3=$(inbox_wait "etiqueta a fulano con esto" 10) || true
+if ! contains "$R3" "etiqueta a fulano con esto"; then
+	inject_reply_bot2
+	R3=$(inbox_wait "etiqueta a fulano con esto" 25) || true
+fi
+if contains "$R3" "etiqueta a fulano con esto"; then
+	ok "reply con contenido entra al inbox"
+else
+	bad "reply con contenido no capturado: $R3"
+fi
+if contains "$(reacts)" '"message_id":780' && contains "$(reacts)" '👍'; then
+	ok "react 👍 en el reply a inbox"
+else
+	bad "falta react 👍: $(reacts)"
+fi
+while ID=$(inbox_id "etiqueta a fulano con esto") && [ -n "$ID" ]; do
+	curl -sf -X POST "$BASE/inbox/$ID/ack" -H "$AUTH" >/dev/null 2>&1 || true
+done
+kill "$WAKE3" 2>/dev/null || true
+wait "$WAKE3" 2>/dev/null || true
+
 echo "== resultado: $pass ✔ / $fail ✘ =="
 [ "$fail" -eq 0 ]

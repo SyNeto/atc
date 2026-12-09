@@ -121,7 +121,7 @@ func (m *mock) bot(w http.ResponseWriter, r *http.Request) {
 		writeOK(w, true)
 	case "getUpdates":
 		m.getUpdates(w, r, params)
-	case "editMessageText", "answerCallbackQuery":
+	case "editMessageText", "answerCallbackQuery", "setMessageReaction":
 		writeOK(w, true)
 	case "getMe":
 		writeOK(w, map[string]any{"id": 987654, "is_bot": true,

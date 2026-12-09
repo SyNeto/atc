@@ -9,6 +9,7 @@ package inbox
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,27 @@ func (s *Service) SetListen(f func(time.Duration)) {
 	s.listenMu.Lock()
 	defer s.listenMu.Unlock()
 	s.listen = f
+}
+
+// DiscardAudited deja rastro en el audit de un reply descartado por el router
+// (p. ej. etiqueta pura sin contenido): solo origen y razón, nunca el texto.
+func (s *Service) DiscardAudited(m *telegram.Message, reason string) {
+	userID := int64(0)
+	if m.From != nil {
+		userID = m.From.ID
+	}
+	replyTo := 0
+	if m.ReplyToMessage != nil {
+		replyTo = m.ReplyToMessage.MessageID
+	}
+	if err := s.st.Audit(store.AuditEntry{At: s.now(),
+		Actor:  "telegram:" + strconv.FormatInt(userID, 10),
+		Action: "inbox.discarded", Target: strconv.Itoa(m.MessageID),
+		Detail: `{"reason":` + strconv.Quote(reason) + `,"reply_to":` +
+			strconv.Itoa(replyTo) + `}`}); err != nil {
+		s.log.Error("inbox: no se pudo auditar el descarte", "msg", m.MessageID, "error", err.Error())
+	}
+	s.log.Info("inbox: reply descartado (solo etiquetas)", "msg", m.MessageID, "reply_to", replyTo)
 }
 
 // Add inserta el mensaje en el inbox (el texto va tal cual, decisión
