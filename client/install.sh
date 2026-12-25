@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Instala tg-notify, tg-ask (y sus alias atc-notify, atc-ask) y el hook de
-# Claude Code en ~/.local/bin, y crea la config.
+# Claude Code en ~/.local/bin, crea la config y, si usás Pi, copia la
+# extensión de notificación a ~/.pi/agent/extensions.
 #   ./client/install.sh [ATC_URL]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -18,6 +19,14 @@ install -m 755 "$here/hooks/claude-notification.sh" "$bin/atc-claude-hook"
 # Compatibilidad: el nombre viejo del hook sigue funcionando para quien ya lo
 # tenía configurado en ~/.claude/settings.json.
 ln -sfn atc-claude-hook "$bin/agent-notify-claude-hook"
+
+# Extensión de Pi (avisa por Telegram cuando Pi queda esperando input): solo
+# si ya existe ~/.pi/agent, para no crear config de un agente que no se usa.
+if [[ -d "$HOME/.pi/agent" ]]; then
+  mkdir -p "$HOME/.pi/agent/extensions"
+  install -m 644 "$here/extensions/atc-notify.ts" "$HOME/.pi/agent/extensions/atc-notify.ts"
+  echo "Extensión de Pi: $HOME/.pi/agent/extensions/atc-notify.ts (recarga Pi con /reload)."
+fi
 
 if [[ ! -f "$conf_dir/env" ]]; then
   umask 077

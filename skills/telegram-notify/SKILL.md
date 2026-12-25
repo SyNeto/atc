@@ -21,7 +21,8 @@ El servicio **ATC** (antes agent-notify; [github.com/SyNeto/atc](https://github.
 ## Cómo
 
 1. **Si la tool MCP `notify` está disponible** (servidor `notify`), úsala:
-   `notify(message=…, status=…, title=…, project=…, agent="claude-code")`.
+   `notify(message=…, status=…, title=…, project=…, agent="claude-code")`
+   (en `agent` va tu identificador de agente: `claude-code`, `opencode`, `pi`, …).
 2. **Si no**, usa el CLI con Bash (ya instalado en `~/.local/bin`, config en `~/.config/atc/env`):
 
 ```bash
