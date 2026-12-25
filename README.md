@@ -4,7 +4,7 @@
 
 ATC (*Agent Traffic Control*) es un servicio pequeño en Go que corre dentro de tu red local, en Docker o como binario estático. La metáfora: tus agentes son vuelos que reportan su estado y piden autorización; tu equipo humano es la torre de control que decide. Antes se llamaba `agent-notify`; el renombrado mantiene compatibilidad (ver [Configuración](#configuración)).
 
-Tus agentes (Claude Code, opencode, Kiro, scripts…) lo usan para:
+Tus agentes (Claude Code, opencode, Kiro, Pi, scripts…) lo usan para:
 
 - **Avisarte** cuando terminan una tarea, se bloquean o esperan permiso.
 - **Preguntarte** con botones (o texto libre) y **leer tu respuesta** para seguir trabajando, aunque no estés frente a la computadora.
@@ -117,7 +117,7 @@ tg-notify -s success -t "Prueba" "desde la CLI"
 ans=$(tg-ask -o "Sí" -o "No" "¿Funciona?") && echo "respondiste: $ans"
 ```
 
-Para registrar el MCP en Claude Code, opencode o Kiro, sigue [docs/agents.md](docs/agents.md).
+Para registrar el MCP en Claude Code, opencode, Kiro o Pi, sigue [docs/agents.md](docs/agents.md).
 
 ## Uso
 
@@ -172,7 +172,7 @@ Todo se configura en el `.env` del host. La lista completa está en [.env.exampl
 | [docs/admin.md](docs/admin.md) | Administración: equipos, miembros, proyectos y llaves de agente |
 | [docs/deploy.md](docs/deploy.md) | Despliegue, red y firewall, actualización (incluida la migración desde agent-notify), respaldo, rollback y diagnóstico |
 | [docs/stage.md](docs/stage.md) | Stage de pruebas: servicio completo contra un mock de Telegram, smoke E2E y limpieza |
-| [docs/agents.md](docs/agents.md) | Integración con Claude Code (MCP, hooks, skill), opencode, Kiro y scripts |
+| [docs/agents.md](docs/agents.md) | Integración con Claude Code (MCP, hooks, skill), opencode, Kiro, Pi y scripts |
 | [docs/api.md](docs/api.md) | Referencia de HTTP, MCP y CLIs |
 | [docs/architecture.md](docs/architecture.md) | Diseño interno y por qué se decidió así |
 | [docs/security.md](docs/security.md) | Modelo de amenazas, manejo de secretos y recomendaciones |

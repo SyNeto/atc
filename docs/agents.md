@@ -130,6 +130,56 @@ Kiro solo expande las variables de entorno aprobadas, en el ajuste *Mcp Approved
 
 Kiro también puede usar la CLI (`tg-notify`, `tg-ask`) desde su terminal, sin MCP.
 
+## Pi
+
+[Pi](https://github.com/earendil-works/pi) es un agente de terminal de Earendil Works. Se integra por MCP, skill y una extensión que hace el papel del hook `Notification`.
+
+### MCP
+
+```bash
+source ~/.config/atc/env
+pi mcp add notify --url "$ATC_URL/mcp" --bearer-token-env-var ATC_API_TOKEN
+```
+
+Equivale a escribir en `~/.pi/agent/mcp.json` (nivel usuario; con `--local` se registra en `.pi/mcp.json` del proyecto, que Pi carga después de que le des confianza al proyecto):
+
+```json
+{
+  "mcpServers": {
+    "notify": {
+      "url": "http://<host>:8787/mcp",
+      "headers": { "Authorization": "Bearer ${ATC_API_TOKEN}" }
+    }
+  }
+}
+```
+
+- `ATC_API_TOKEN` tiene que estar en el entorno donde arranca Pi: los valores de `headers` expanden `${VAR}` (y también `!comando`, si el comando es todo el valor).
+- Las tools aparecen con prefijo de servidor: `mcp__notify__ask`, `mcp__notify__inbox`, etc.
+- Pi no pide aprobación por tool ni tiene `autoApprove` como Kiro: la visibilidad de las tools para el modelo se controla con `exposure`/`toolExposure` en la entrada del servidor.
+
+### Skill
+
+```bash
+mkdir -p ~/.pi/agent/skills && cp -r skills/telegram-notify ~/.pi/agent/skills/
+```
+
+Pi también descubre `~/.agents/skills/` y `.agents/skills/` (spec de Agent Skills); tras copiar, recarga con `/reload`.
+
+### Extensión: equivalente del hook `Notification`
+
+Pi no tiene hooks en `settings.json`; su mecanismo son extensiones en `~/.pi/agent/extensions/`. La que viene con ATC escucha `agent_settled` (Pi terminó su turno y no va a seguir solo: espera tu input) y manda `tg-notify -s waiting`:
+
+```bash
+cp client/extensions/atc-notify.ts ~/.pi/agent/extensions/
+```
+
+`install.sh` la copia solo si ya existe `~/.pi/agent`. Como `agent_settled` se dispara al final de **cada** turno (el mismo problema que el hook `Stop` de Claude Code), la extensión avisa solo si el agente corrió al menos `ATC_NOTIFY_MIN_SECONDS` (default 120; `0` avisa siempre). Si `tg-notify` falla, queda en `~/.local/state/agent-notify/failed.log` y la sesión de Pi sigue indemne.
+
+### CLI
+
+Funciona igual que para los demás agentes. Pi inyecta en los comandos que corre el agente `AI_AGENT=pi`, `PI_SESSION_ID`, `PI_SESSION_FILE`, `PI_PROVIDER`, `PI_MODEL` y `PI_REASONING_LEVEL`; usa `-a pi` como agente. Pi también lee `AGENTS.md`, así que la política de notificaciones de más arriba se puede pegar ahí tal cual.
+
 ## Scripts y CI local
 
 ```bash
